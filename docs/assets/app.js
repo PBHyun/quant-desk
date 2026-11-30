@@ -1,0 +1,586 @@
+/* Quant Desk front-end (vanilla JS) */
+const D = {};               // loaded data
+const UI = {mk: 'ALL', sig: 'ALL', sort: 'buy', q: '', min: 0, guru: 'buffett'};
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[c]));
+const isNum = x => typeof x === 'number' && isFinite(x);
+const cls = x => !isNum(x) ? 'flat' : x > 0 ? 'up' : x < 0 ? 'down' : 'flat';
+const pct = (x, d = 1) => isNum(x) ? (x > 0 ? '+' : '') + (x * 100).toFixed(d) + '%' : '-';
+const sgn = (x, d = 2) => isNum(x) ? (x > 0 ? '+' : '') + x.toFixed(d) : '-';
+const f2 = (x, d = 2) => isNum(x) ? x.toLocaleString('ko-KR', {maximumFractionDigits: d, minimumFractionDigits: d}) : '-';
+const price = (x, mk) => !isNum(x) ? '-' : mk === 'US' ? '$' + f2(x, 2) : Math.round(x).toLocaleString('ko-KR');
+const big = (x, mk) => {
+  if (!isNum(x)) return '-';
+  if (mk === 'US') return x >= 1e12 ? '$' + (x / 1e12).toFixed(2) + 'T' : x >= 1e9 ? '$' + (x / 1e9).toFixed(1) + 'B' : '$' + (x / 1e6).toFixed(0) + 'M';
+  return x >= 1e12 ? (x / 1e12).toFixed(1) + '조' : (x / 1e8).toFixed(0) + '억';
+};
+const sigColor = s => s >= 0.5 ? 'var(--good)' : s > 0 ? '#7bd88f' : s === 0 ? 'var(--sub)' : s > -0.5 ? '#f59e0b' : 'var(--bad)';
+
+async function load() {
+  const get = n => fetch(`data/${n}.json?t=${Date.now()}`).then(r => r.ok ? r.json() : null).catch(() => null);
+  [D.meta, D.macro, D.strat, D.gurus, D.track, D.com, D.paper, D.comPrev, D.bt, D.alerts] = await Promise.all(['meta', 'macro', 'strategies', 'gurus', 'tracker', 'committee', 'paper', 'committee_prev', 'backtest', 'alerts'].map(get));
+  if (!D.meta) { $('#app').innerHTML = '<div class="empty">data/ 폴더가 없습니다. 먼저 scripts/build.py 를 실행하세요.</div>'; return; }
+  $('#mode').textContent = D.meta.mode === 'LIVE' ? 'LIVE' : 'DEMO 데이터';
+  $('#mode').className = 'badge ' + (D.meta.mode === 'LIVE' ? 'live' : 'demo');
+  $('#updated').textContent = `업데이트 ${D.meta.updated_at} KST`;
+  const na = D.alerts?.new || 0;
+  if (na) $('#updated').insertAdjacentHTML('afterend', ` <a href="#tracker" class="pill" style="text-decoration:none;color:var(--warn)">🔔 새 알림 ${na}</a>`);
+  const rg = D.macro?.regime || {};
+  $('#regimePills').innerHTML = ['KR', 'US'].filter(k => rg[k]).map(k =>
+    `<span class="pill">${k === 'KR' ? '🇰🇷' : '🇺🇸'} <b class="${rg[k].cls}">${rg[k].score.toFixed(0)}</b> <span class="${rg[k].cls}">${rg[k].label.split(' ')[0]}</span></span>`).join(' ');
+  route();
+}
+window.addEventListener('hashchange', route);
+$('#themeBtn').onclick = () => { document.body.classList.toggle('light'); try { localStorage.qdTheme = document.body.classList.contains('light') ? 'light' : 'dark'; } catch (e) {} };
+try { if (localStorage.qdTheme === 'light') document.body.classList.add('light'); } catch (e) {}
+
+function route() {
+  const v = (location.hash || '#macro').slice(1);
+  document.querySelectorAll('nav a').forEach(a => a.classList.toggle('on', a.getAttribute('href') === '#' + v));
+  const views = {macro: viewMacro, trend: () => viewStrat('trend'), value: () => viewStrat('value'), flow: () => viewStrat('flow'),
+    committee: viewCommittee, gurus: viewGurus, tracker: viewTracker, method: viewMethod};
+  (views[v] || viewMacro)();
+  window.scrollTo(0, 0);
+}
+
+/* ---------------- 공통 위젯 ---------------- */
+function spark(series, n = 120) {
+  if (!series || series.length < 2) return '';
+  const s = series.slice(-n).map(p => p[1]);
+  const mn = Math.min(...s), mx = Math.max(...s), r = mx - mn || 1;
+  const pts = s.map((v, i) => `${(i / (s.length - 1) * 100).toFixed(2)},${(32 - (v - mn) / r * 30).toFixed(2)}`).join(' ');
+  const col = s[s.length - 1] >= s[0] ? 'var(--up)' : 'var(--down)';
+  return `<svg viewBox="0 0 100 34" preserveAspectRatio="none"><polyline fill="none" stroke="${col}" stroke-width="1.4" vector-effect="non-scaling-stroke" points="${pts}"/></svg>`;
+}
+function gauge(score, fg = false) { return `<div class="gauge ${fg ? 'fg' : ''}"><i style="left:${Math.max(0, Math.min(100, score || 0))}%"></i></div>`; }
+function bar(v, color) { return `<span class="bar"><i style="width:${Math.max(0, Math.min(100, v))}%;background:${color}"></i></span>`; }
+function chgFmt(card, x) {
+  if (!isNum(x)) return '<span class="flat">-</span>';
+  return card.mode === 'diff' ? `<span class="${cls(x)}">${(x > 0 ? '+' : '') + (['%', '%p'].includes(card.unit) ? (x * 100).toFixed(0) + 'bp' : x.toFixed(2))}</span>`
+    : `<span class="${cls(x)}">${pct(x)}</span>`;
+}
+function valFmt(c) {
+  const v = c.last;
+  if (['%', '%p'].includes(c.unit)) return v.toFixed(2) + '%';
+  if (c.unit === '$tn') return '$' + v.toFixed(2) + 'T';
+  if (v >= 10000) return Math.round(v).toLocaleString('ko-KR');
+  if (v >= 100) return f2(v, 2);
+  return f2(v, v < 10 ? 3 : 2);
+}
+function openModal(html, after) { $('#mbody').innerHTML = html; $('#modal').classList.add('on'); document.body.style.overflow = 'hidden'; if (after) setTimeout(after, 30); }
+function closeModal() { $('#modal').classList.remove('on'); document.body.style.overflow = ''; $('#mbody').innerHTML = ''; }
+$('#modal').addEventListener('click', e => { if (e.target.id === 'modal') closeModal(); });
+document.addEventListener('keydown', e => { if (e.key === 'Escape') closeModal(); });
+function chartTheme() {
+  const cs = getComputedStyle(document.body);
+  return {layout: {background: {color: cs.getPropertyValue('--panel').trim()}, textColor: cs.getPropertyValue('--sub').trim(), fontSize: 11},
+    grid: {vertLines: {color: cs.getPropertyValue('--line').trim()}, horzLines: {color: cs.getPropertyValue('--line').trim()}},
+    rightPriceScale: {borderColor: cs.getPropertyValue('--line').trim()}, timeScale: {borderColor: cs.getPropertyValue('--line').trim()},
+    crosshair: {mode: 0}, autoSize: true};
+}
+
+/* ---------------- 매크로 ---------------- */
+function regimeCard(title, r) {
+  if (!r) return '';
+  return `<div class="card"><h3>${title}</h3>
+    <div style="display:flex;align-items:baseline;gap:10px"><div class="kpi ${r.cls}">${r.score.toFixed(0)}</div><b class="${r.cls}">${r.label}</b></div>
+    ${gauge(r.score)}<div class="small muted">권장 주식 비중 <b class="num">${r.exposure}%</b> · 0 방어 ↔ 100 공격</div>
+    <div style="margin-top:8px">${r.components.map(c => `<div class="comp"><span>${esc(c.name)}</span>
+      <span class="sig num" style="color:${sigColor(c.signal)}">${c.signal == null ? '-' : sgn(c.signal, 1)}</span><span class="muted">${esc(c.note)}</span></div>`).join('')}</div></div>`;
+}
+function fgRow(name, o) {
+  if (!o || o.score == null) return '';
+  return `<div style="margin:8px 0"><div style="display:flex;justify-content:space-between"><span>${name}</span><b class="num">${(+o.score).toFixed(0)} <span class="small muted">${esc(o.rating)}</span></b></div>${gauge(o.score, true)}</div>`;
+}
+function viewMacro() {
+  const m = D.macro; if (!m) return $('#app').innerHTML = '<div class="empty">매크로 데이터 없음</div>';
+  const cards = m.cards, s = m.sentiment || {}, p = m.pendulum || {}, lq = m.liquidity, dq = m.dalio;
+  const quads = [['골디락스', '성장↑ 물가↓'], ['리플레이션', '성장↑ 물가↑'], ['디플레이션/침체', '성장↓ 물가↓'], ['스태그플레이션', '성장↓ 물가↑']];
+  const notable = Object.values(cards).filter(c => c.notable);
+  const groups = ['지수', '금리', '환율', '원자재', '변동성·심리', '신용·유동성', '경제지표'];
+  let h = `<div class="grid g3">${regimeCard('🇰🇷 한국 매크로 레짐', m.regime?.KR)}${regimeCard('🇺🇸 미국 매크로 레짐', m.regime?.US)}
+    <div class="card"><h3>시장 심리 · 진자 (하워드 막스)</h3>
+      <div style="display:flex;align-items:baseline;gap:10px"><div class="kpi">${p.score != null ? p.score.toFixed(0) : '-'}</div><b>${esc(p.rating)}</b></div>
+      ${gauge(p.score, true)}<div class="note" style="margin:8px 0">${esc(p.stance)}</div>
+      ${fgRow('美 CNN 공포·탐욕', s.cnn)}${fgRow('韓 공포·탐욕 (자체계산)', m.kr_fear_greed)}${fgRow('코인 공포·탐욕', s.crypto)}
+      <div class="small dim">시장폭(50일선 위): KR ${isNum(m.breadth?.KR) ? m.breadth.KR.toFixed(0) : '-'}% · US ${isNum(m.breadth?.US) ? m.breadth.US.toFixed(0) : '-'}%</div></div></div>
+  <div class="grid g2" style="margin-top:12px">
+    <div class="card"><h3>유동성 (드러켄밀러)</h3><div style="display:flex;align-items:baseline;gap:10px"><div class="kpi">${lq ? lq.score.toFixed(0) : '-'}</div><b>${lq ? lq.label : ''}</b></div>${lq ? gauge(lq.score) : ''}
+      ${lq ? lq.components.map(c => `<div class="comp"><span>${esc(c.name)}</span><span class="sig num" style="color:${sigColor(c.signal)}">${c.signal == null ? '-' : sgn(c.signal, 1)}</span><span class="muted">${esc(c.note)}</span></div>`).join('') : ''}</div>
+    <div class="card"><h3>경제 4계절 (레이 달리오)</h3><div>현재 판정: <b style="color:var(--accent2)">${dq ? dq.quadrant : '-'}</b> <span class="muted small">${dq ? dq.desc : ''}</span></div>
+      <div class="quad">${quads.map(([q, d]) => `<div class="${dq && dq.quadrant === q ? 'on' : ''}"><b>${q}</b><br>${d}</div>`).join('')}</div>
+      <div class="small muted" style="margin-top:8px">유리 자산: ${dq ? dq.favored.join(' · ') : '-'}</div>
+      <div class="small dim" style="margin-top:4px">성장: ${dq ? dq.growth_parts.map(x => `${x.name} ${x.value}`).join(', ') : ''}<br>물가: ${dq ? dq.inflation_parts.map(x => `${x.name} ${x.value}`).join(', ') : ''}</div></div></div>`;
+  if (notable.length) h += `<div class="section"><h2>눈에 띄는 변동</h2><span class="small muted">하루 변동폭이 최근 1년 상위 5%</span></div>
+    <div class="grid gcards">${notable.map(mcard).join('')}</div>`;
+  for (const g of groups) {
+    const cs = Object.values(cards).filter(c => c.group === g);
+    if (!cs.length) continue;
+    h += `<div class="section"><h2>${g}</h2></div><div class="grid gcards">${cs.map(mcard).join('')}</div>`;
+  }
+  $('#app').innerHTML = h;
+}
+function mcard(c) {
+  return `<div class="card click mcard ${c.notable ? 'notable' : ''}" onclick="macroChart('${c.key}')">
+    <div class="t"><span>${esc(c.name)}</span><span class="dim">${c.date}</span></div>
+    <div class="v">${valFmt(c)}</div>
+    <div class="chg"><span>1D ${chgFmt(c, c.chg1d)}</span><span>1M ${chgFmt(c, c.chg1m)}</span><span>YTD ${chgFmt(c, c.ytd)}</span><span>1Y ${chgFmt(c, c.chg1y)}</span></div>
+    ${spark(c.series)}</div>`;
+}
+function macroChart(key) {
+  const c = D.macro.cards[key];
+  openModal(`<h3>${esc(c.name)} <span class="muted small">${c.source} · ${c.date}</span></h3>
+    <div class="plan"><div><small>최신</small><b>${valFmt(c)}</b></div><div><small>1주</small><b>${chgFmt(c, c.chg1w)}</b></div>
+    <div><small>1개월</small><b>${chgFmt(c, c.chg1m)}</b></div><div><small>3개월</small><b>${chgFmt(c, c.chg3m)}</b></div>
+    <div><small>연초 대비</small><b>${chgFmt(c, c.ytd)}</b></div><div><small>1년</small><b>${chgFmt(c, c.chg1y)}</b></div></div>
+    <div id="mc" class="chart sm"></div>`, () => {
+    const ch = LightweightCharts.createChart($('#mc'), chartTheme());
+    const s = ch.addAreaSeries({lineColor: '#7c9cff', topColor: 'rgba(124,156,255,.35)', bottomColor: 'rgba(124,156,255,0)', lineWidth: 2});
+    s.setData(c.series.map(([t, v]) => ({time: t, value: v})));
+    ch.timeScale().fitContent();
+  });
+}
+
+/* ---------------- 전략 탭 ---------------- */
+const STRAT = {
+  trend: {title: '추세추종 · 이평선 정배열 진입', desc: '5>10>20>60>120일선 정배열이 막 완성됐거나(진입 D+N) 임박한 종목. 10일선 근처면 현재가, 멀면 10일선 눌림 대기. 손절 = 20일선−0.5ATR 또는 10일 저점, 목표 = 52주 고점 또는 2.5R.',
+    cols: r => [`${r.aligned_pairs}/4 <span class="dim">${r.aligned_days ? 'D+' + r.aligned_days : ''}</span>`, `<span class="${cls(r.gap20)}">${pct(r.gap20)}</span>`, isNum(r.rsi) ? r.rsi.toFixed(0) : '-'],
+    heads: ['정배열', '20일 이격', 'RSI']},
+  value: {title: '가치투자 · 저평가 + 질 + 기술적 확인', desc: '시장 내 저PER·저PBR·고ROE 백분위와 적정가(정당 PBR = ROE ÷ 자기자본비용 × BPS) 대비 상승여력. 120일선 하락추세는 가치함정 감점. 목표 = 적정가(최대 +60%).',
+    cols: r => [f2(r.per, 1), f2(r.pbr, 2), f2(r.roe, 1) + '%', price(r.fair, r.market), `<span class="${cls(r.upside)}">${pct(r.upside, 0)}</span>`],
+    heads: ['PER', 'PBR', 'ROE', '적정가', '여력']},
+  flow: {title: '수급단타 · 1~5일 스윙', desc: '국내: 외국인·기관 동반 순매수 연속일·순매수 강도(5일 순매수대금÷20일 평균 거래대금)·외인보유율 변화·거래량·종가강도. 미국: 투자자별 데이터가 없어 OBV 신고점·매집일 등 거래량 프록시. 손절은 당일 저가 또는 1.2ATR.',
+    cols: r => r.market === 'KR' ? [`${r.streak_both ?? 0}일`, f2(r.intensity, 2), f2(r.vol_ratio, 1) + '배', (isNum(r.foreign_val5) ? `<span class="${cls(r.foreign_val5)}">${(r.foreign_val5 / 1e8).toFixed(0)}억</span>` : '-')]
+      : ['-', '-', f2(r.vol_ratio, 1) + '배', '-'],
+    heads: ['동반매수', '순매수강도', '거래량', '외인 5일']},
+};
+function viewStrat(k) {
+  const S = STRAT[k], rows0 = (D.strat || {})[k] || [], rg = D.macro?.regime || {};
+  const reg = ['KR', 'US'].filter(m => rg[m]).map(m => `<span class="pill">${m} 레짐 <b class="${rg[m].cls}">${rg[m].score.toFixed(0)}</b> → 권장 주식비중 <b class="num">${rg[m].exposure}%</b></span>`).join(' ');
+  $('#app').innerHTML = `<h2>${S.title}</h2><div class="muted small" style="margin-bottom:8px">${S.desc}</div><div style="margin-bottom:10px">${reg}</div>
+    <div class="controls">
+      <div class="seg" id="mk">${['ALL', 'KR', 'US'].map(x => `<button data-v="${x}" class="${UI.mk === x ? 'on' : ''}">${{ALL: '전체', KR: '국내', US: '미국'}[x]}</button>`).join('')}</div>
+      <div class="seg" id="sg">${['ALL', '매수', '관심', '매도'].map(x => `<button data-v="${x}" class="${UI.sig === x ? 'on' : ''}">${x === 'ALL' ? '모든 신호' : x}</button>`).join('')}</div>
+      <select id="srt"><option value="buy">매수점수순</option><option value="sell">매도점수순</option><option value="rr">손익비순</option><option value="rs">상대강도순</option><option value="chg1d">등락률순</option></select>
+      <input id="q" placeholder="종목명/코드 검색" value="${esc(UI.q)}" style="width:150px">
+      <label class="small muted">최소 매수점수 <input id="min" type="number" min="0" max="100" step="5" value="${UI.min}" style="width:64px"></label>
+    </div><div id="tbl"></div>`;
+  $('#srt').value = UI.sort;
+  const re = () => renderTable(k, rows0);
+  $('#mk').onclick = e => { if (e.target.dataset.v) { UI.mk = e.target.dataset.v; viewStrat(k); } };
+  $('#sg').onclick = e => { if (e.target.dataset.v) { UI.sig = e.target.dataset.v; viewStrat(k); } };
+  $('#srt').onchange = e => { UI.sort = e.target.value; re(); };
+  $('#q').oninput = e => { UI.q = e.target.value; re(); };
+  $('#min').oninput = e => { UI.min = +e.target.value || 0; re(); };
+  re();
+}
+function renderTable(k, rows0) {
+  const S = STRAT[k], q = UI.q.trim().toLowerCase();
+  let rows = rows0.filter(r => (UI.mk === 'ALL' || r.market === UI.mk) && (UI.sig === 'ALL' || r.signal === UI.sig) && r.buy >= UI.min
+    && (!q || r.name.toLowerCase().includes(q) || r.code.toLowerCase().includes(q)));
+  const key = UI.sort;
+  rows.sort((a, b) => (isNum(b[key]) ? b[key] : -1e9) - (isNum(a[key]) ? a[key] : -1e9));
+  rows = rows.slice(0, 200);
+  if (!rows.length) return $('#tbl').innerHTML = '<div class="empty">조건에 맞는 종목이 없습니다.</div>';
+  $('#tbl').innerHTML = `<div class="tablewrap"><table><thead><tr><th class="l">종목</th><th>현재가</th><th>등락</th><th class="l">매수점수</th><th class="l">매도점수</th><th class="l">신호</th>
+    ${S.heads.map(h => `<th>${h}</th>`).join('')}<th>진입가</th><th>손절가</th><th>목표가</th><th>손익비</th><th class="l">태그</th></tr></thead><tbody>
+    ${rows.map(r => `<tr onclick="detail('${k}','${r.market}','${r.code}')">
+      <td class="l name"><b>${esc(r.name)}</b><small>${r.code} · ${r.exchange || r.market}${r.sector ? ' · ' + esc(r.sector) : ''}</small></td>
+      <td class="num">${price(r.price, r.market)}</td><td class="num ${cls(r.chg1d)}">${pct(r.chg1d)}</td>
+      <td class="l num">${bar(r.buy, 'var(--up)')}${r.buy.toFixed(0)}</td><td class="l num">${bar(r.sell, 'var(--down)')}${r.sell.toFixed(0)}</td>
+      <td class="l"><span class="tag s-${r.signal}">${r.signal}</span></td>
+      ${S.cols(r).map(c => `<td class="num">${c}</td>`).join('')}
+      <td class="num">${price(r.entry, r.market)}<br><span class="dim small">${esc(r.entry_type || '')}</span></td>
+      <td class="num down">${price(r.stop, r.market)}<br><span class="dim small">${pct(-r.risk_pct)}</span></td>
+      <td class="num up">${price(r.target, r.market)}<br><span class="dim small">${pct(r.reward_pct)}</span></td>
+      <td class="num"><b style="color:${r.rr >= 2 ? 'var(--good)' : r.rr >= 1.5 ? 'var(--warn)' : 'var(--sub)'}">${f2(r.rr, 2)}</b></td>
+      <td class="l">${(r.tags || []).map(t => `<span class="tag">${esc(t)}</span>`).join('')}</td></tr>`).join('')}</tbody></table></div>
+    <div class="small dim" style="margin-top:6px">${rows.length}종목 표시 · 행을 누르면 차트·점수 근거·포지션 계산</div>`;
+}
+
+/* ---------------- 종목 상세 ---------------- */
+function findRow(k, mk, code) { return ((D.strat || {})[k] || []).find(r => r.market === mk && r.code === code); }
+function brk(obj, color) {
+  if (!obj) return '';
+  const mx = Math.max(25, ...Object.values(obj).map(v => Math.abs(v)));
+  return Object.entries(obj).map(([n, v]) => `<div class="brk"><span class="muted">${esc(n)}</span><span class="b"><i style="width:${Math.abs(v) / mx * 100}%;background:${v < 0 ? 'var(--bad)' : color}"></i></span><span class="num" style="text-align:right">${sgn(v, 0)}</span></div>`).join('');
+}
+async function detail(k, mk, code, planOverride) {
+  const r = planOverride || findRow(k, mk, code) || {};
+  const others = ['trend', 'value', 'flow'].map(s => [s, findRow(s, mk, code)]).filter(x => x[1]);
+  const cap0 = mk === 'US' ? 100000 : 100000000;
+  openModal(`<h3 style="font-size:18px">${esc(r.name || code)} <span class="muted small">${code} · ${mk}${r.sector ? ' · ' + esc(r.sector) : ''}</span></h3>
+    <div class="small muted">${others.map(([s, o]) => `<span class="tag">${{trend: '추세', value: '가치', flow: '수급'}[s]} 매수 ${o.buy.toFixed(0)} / 매도 ${o.sell.toFixed(0)} <span class="s-${o.signal}" style="padding:0 4px;border-radius:4px">${o.signal}</span></span>`).join('')}</div>
+    ${r.entry ? `<div class="plan"><div><small>진입가 · ${esc(r.entry_type)}</small><b>${price(r.entry, mk)}</b></div>
+      <div><small>손절가</small><b class="down">${price(r.stop, mk)}</b> <span class="small dim">${pct(-r.risk_pct)}</span></div>
+      <div><small>목표가</small><b class="up">${price(r.target, mk)}</b> <span class="small dim">${pct(r.reward_pct)}</span></div>
+      <div><small>손익비</small><b>${f2(r.rr, 2)}</b></div><div><small>보유기간</small><b style="font-size:14px">${esc(r.horizon || '-')}</b></div></div>` : ''}
+    <div class="legend"><span><i style="background:#f5b021"></i>MA5</span><span><i style="background:#ff7ab6"></i>MA10</span><span><i style="background:#20d3c2"></i>MA20</span><span><i style="background:#7c9cff"></i>MA60</span><span><i style="background:#a78bfa"></i>MA120</span><span><i style="background:#8b94a7"></i>매물대(POC)</span></div>
+    <div id="dc" class="chart"></div>
+    <div class="grid g2" style="margin-top:12px">
+      <div class="card"><h3>점수 근거</h3>${r.buy_break ? `<div class="small muted">매수 ${r.buy?.toFixed(0)}</div>${brk(r.buy_break, 'var(--up)')}<div class="small muted" style="margin-top:8px">매도 ${r.sell?.toFixed(0)}</div>${brk(r.sell_break, 'var(--down)')}` : (r.checks ? r.checks.map(c => `<div class="${c.ok ? 'ok' : c.ok === false ? 'no' : 'dim'}">${c.ok ? '✓' : c.ok === false ? '✗' : '–'} ${esc(c.label)}</div>`).join('') : '<span class="muted">-</span>')}</div>
+      <div class="card"><h3>포지션 계산 (고정 리스크)</h3>
+        <div class="controls"><label class="small">투자원금 <input id="cap" type="number" value="${cap0}" style="width:140px"></label>
+        <label class="small">1회 리스크 % <input id="rk" type="number" value="1" step="0.25" style="width:70px"></label></div>
+        <div id="pos" class="small"></div><div id="flowtbl" style="margin-top:10px"></div></div></div>`, async () => {
+    const calc = () => {
+      const cap = +$('#cap').value, rk = +$('#rk').value / 100;
+      if (!r.entry || !r.stop || r.entry <= r.stop) return $('#pos').innerHTML = '<span class="muted">진입/손절가가 없는 종목입니다.</span>';
+      let qty = Math.floor(cap * rk / (r.entry - r.stop)); const amt = qty * r.entry, w = amt / cap;
+      $('#pos').innerHTML = `수량 <b class="num">${qty.toLocaleString()}주</b> · 매수금액 <b class="num">${price(amt, mk)}</b> (원금의 ${(w * 100).toFixed(1)}%)<br>
+        손절 시 손실 <b class="down num">${price(qty * (r.entry - r.stop), mk)}</b> · 목표 도달 시 수익 <b class="up num">${price(qty * (r.target - r.entry), mk)}</b>
+        ${w > 0.25 ? '<div class="note">한 종목 비중이 25%를 넘습니다. 손절폭이 좁아서 생긴 결과이니 비중 상한을 따로 두세요.</div>' : ''}`;
+    };
+    $('#cap').oninput = calc; $('#rk').oninput = calc; calc();
+    const j = await fetch(`data/charts/${mk}_${code}.json`).then(x => x.ok ? x.json() : null).catch(() => null);
+    if (!j) return $('#dc').innerHTML = '<div class="empty">차트 데이터 없음</div>';
+    const ch = LightweightCharts.createChart($('#dc'), {...chartTheme(), localization: {priceFormatter: v => mk === 'US' ? v.toFixed(2) : Math.round(v).toLocaleString('ko-KR')}});
+    const up = getComputedStyle(document.body).getPropertyValue('--up').trim(), dn = getComputedStyle(document.body).getPropertyValue('--down').trim();
+    const cs = ch.addCandlestickSeries({upColor: up, downColor: dn, borderUpColor: up, borderDownColor: dn, wickUpColor: up, wickDownColor: dn});
+    const bars = j.bars.map(b => ({time: b[0], open: b[1], high: b[2], low: b[3], close: b[4]}));
+    const show = bars.slice(-200);
+    cs.setData(show);
+    const closes = j.bars.map(b => b[4]);
+    [[5, '#f5b021'], [10, '#ff7ab6'], [20, '#20d3c2'], [60, '#7c9cff'], [120, '#a78bfa']].forEach(([n, c]) => {
+      const pts = [];
+      for (let i = n - 1; i < closes.length; i++) { let s = 0; for (let k2 = i - n + 1; k2 <= i; k2++) s += closes[k2]; pts.push({time: j.bars[i][0], value: s / n}); }
+      ch.addLineSeries({color: c, lineWidth: 1, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false}).setData(pts.filter(p => p.time >= show[0].time));
+    });
+    const vs = ch.addHistogramSeries({priceFormat: {type: 'volume'}, priceScaleId: 'v', lastValueVisible: false, priceLineVisible: false});
+    ch.priceScale('v').applyOptions({scaleMargins: {top: 0.82, bottom: 0}});
+    vs.setData(j.bars.slice(-200).map(b => ({time: b[0], value: b[5], color: b[4] >= b[1] ? up + '66' : dn + '66'})));
+    const L = LightweightCharts.LineStyle;
+    if (r.entry) cs.createPriceLine({price: r.entry, color: '#f5b021', lineWidth: 1, lineStyle: L.Dashed, title: '진입'});
+    if (r.stop) cs.createPriceLine({price: r.stop, color: dn, lineWidth: 1, lineStyle: L.Dashed, title: '손절'});
+    if (r.target) cs.createPriceLine({price: r.target, color: up, lineWidth: 1, lineStyle: L.Dashed, title: '목표'});
+    if (j.poc) cs.createPriceLine({price: j.poc, color: '#8b94a7', lineWidth: 1, lineStyle: L.Dotted, title: 'POC'});
+    ch.timeScale().fitContent();
+    if (j.flows) $('#flowtbl').innerHTML = `<h3>최근 수급 (주)</h3><div class="tablewrap" style="max-height:220px;overflow:auto"><table><thead><tr><th class="l">날짜</th><th>외국인</th><th>기관</th><th>외인보유율</th></tr></thead><tbody>
+      ${j.flows.slice(-15).reverse().map(f => `<tr><td class="l">${f[0]}</td><td class="num ${cls(f[1])}">${isNum(f[1]) ? Math.round(f[1]).toLocaleString() : '-'}</td><td class="num ${cls(f[2])}">${isNum(f[2]) ? Math.round(f[2]).toLocaleString() : '-'}</td><td class="num">${isNum(f[3]) ? f[3].toFixed(2) + '%' : '-'}</td></tr>`).join('')}</tbody></table></div>`;
+  });
+}
+
+/* ---------------- 투자거장 ---------------- */
+const GURU_ORDER = ['buffett', 'munger', 'graham', 'lynch', 'oneil', 'marks', 'druckenmiller', 'dalio', 'bogle'];
+function viewGurus() {
+  const G = D.gurus; if (!G) return $('#app').innerHTML = '<div class="empty">데이터 없음</div>';
+  const k = UI.guru, info = G.info[k];
+  let h = `<h2>투자거장 포트폴리오 · 원칙 기반 종목발굴</h2><div class="gurus">${GURU_ORDER.map(g => `<div class="card click ${g === k ? 'on' : ''}" onclick="UI.guru='${g}';viewGurus()"><b>${G.info[g].name}</b><span class="small muted">${G.info[g].style}</span></div>`).join('')}</div>
+    <div class="grid g2"><div class="card"><h3>핵심 개념</h3><ul class="clean">${info.concepts.map(c => `<li>${esc(c)}</li>`).join('')}</ul></div>
+    <div class="card"><h3>이 툴의 매매 규칙</h3><ul class="clean">${info.rules.map(c => `<li>${esc(c)}</li>`).join('')}</ul>${info.note ? `<div class="note">${esc(info.note)}</div>` : ''}</div></div>`;
+  if (k === 'marks') h += `<div class="card" style="margin-top:12px"><h3>시장 진자 위치</h3><div class="kpi">${G.pendulum.score ?? '-'}</div>${gauge(G.pendulum.score, true)}<div class="note">${esc(G.pendulum.stance)}</div>
+    <div class="small muted">${Object.entries(G.pendulum.parts || {}).map(([a, b]) => `${a} ${b}`).join(' · ')}</div></div>`;
+  if (k === 'druckenmiller') h += `<div class="grid g2" style="margin-top:12px"><div class="card"><h3>유동성 점수 <span class="muted small">${G.liquidity.label}</span></h3><div class="kpi">${G.liquidity.score.toFixed(0)}</div>${gauge(G.liquidity.score)}
+    <div class="small muted">60 이상: 확신 종목 집중 · 40 미만: 노출 축소, 현금 확보</div></div>
+    <div class="card"><h3>미국 주도 섹터 (3개월 중앙값 수익률)</h3>${(G.top_sectors || []).map(([s, v], i) => `<div class="comp" style="grid-template-columns:24px 1fr 70px"><span class="dim">${i + 1}</span><span>${esc(s)}</span><span class="num ${cls(v)}">${pct(v)}</span></div>`).join('')}</div></div>`;
+  if (k === 'dalio') h += dalioBlock(G);
+  if (k === 'bogle') h += bogleBlock(G);
+  const f = G.f13?.[k];
+  if (info.f13) h += f ? f13Block(f) : '<div class="note">13F 데이터를 받지 못했습니다 (SEC 접속 실패 또는 CIK 확인 필요).</div>';
+  const sc = G.screens?.[k];
+  if (sc) h += screenBlock(k, sc);
+  $('#app').innerHTML = h;
+}
+function f13Block(f) {
+  return `<div class="section"><h2>13F 보유현황 · ${esc(f.firm)}</h2><span class="small muted">기준 ${f.period} (공시 ${f.filed}) vs 직전 ${f.prev_period || '-'} · ${f.n_positions}종목 · 총 $${(f.total_value / 1e9).toFixed(1)}B</span></div>
+    <div class="note">13F는 분기 종료 후 45일 이내 공시되는 미국 상장주식 롱 포지션만 담습니다. 공시 시점에는 이미 매매가 바뀌었을 수 있습니다.</div>
+    <div class="tablewrap"><table><thead><tr><th class="l">종목</th><th class="l">티커</th><th>비중</th><th class="l">활동</th><th>주식수 변화</th><th>현재가</th><th>추세 매수점수</th><th>가치 매수점수</th></tr></thead><tbody>
+    ${f.holdings.map(x => `<tr ${x.in_universe ? `onclick="detail('trend','US','${x.ticker}')"` : ''}><td class="l">${esc(x.name)}</td><td class="l"><b>${esc(x.ticker || '-')}</b></td>
+      <td class="num">${x.action === '청산' ? `<span class="dim">(${pct(x.prev_weight)})</span>` : pct(x.weight).replace('+', '')}</td><td class="l"><span class="tag a-${x.action}">${x.action}</span></td>
+      <td class="num ${cls(x.share_chg)}">${x.action === '신규' ? 'NEW' : pct(x.share_chg)}</td><td class="num">${price(x.price, 'US')}</td>
+      <td class="num">${isNum(x.trend_buy) ? x.trend_buy.toFixed(0) : '-'}</td><td class="num">${isNum(x.value_buy) ? x.value_buy.toFixed(0) : '-'}</td></tr>`).join('')}</tbody></table></div>`;
+}
+function screenBlock(k, rows) {
+  if (!rows.length) return '<div class="section"><h2>원칙 스크리닝</h2></div><div class="empty">조건을 통과한 종목이 없습니다.</div>';
+  const extra = {buffett: r => `ROE ${f2(r.roe, 1)}% · PER ${f2(r.per, 1)} · 적정가 ${pct(r.upside, 0)}`,
+    lynch: r => `PEG ${f2(r.peg, 2)} · EPS성장 ${pct(r.eps_growth, 0)} · ${r.category}`, oneil: r => `RS ${f2(r.rs6_pct, 0)} · 피벗 ${price(r.pivot, r.market)}`,
+    marks: r => `고점대비 ${pct(r.drawdown, 0)} · PER ${f2(r.per, 1)}`, druckenmiller: r => `RS ${f2(r.rs6_pct, 0)}`,
+    munger: r => `확신도 ${r.score} · ${esc(r.reason)}`, graham: r => `확신도 ${r.score} · ${esc(r.reason)}`}[k] || (() => '');
+  window._guruRows = rows;
+  return `<div class="section"><h2>원칙 스크리닝 결과</h2><span class="small muted">조건 충족률 순 (데이터 없는 조건은 제외하고 계산)</span></div>
+    <div class="tablewrap"><table><thead><tr><th class="l">종목</th><th>현재가</th><th>충족</th><th class="l">조건</th><th class="l">핵심 수치</th><th>진입</th><th>손절</th><th>목표</th></tr></thead><tbody>
+    ${rows.map((r, i) => `<tr onclick="${['munger', 'graham'].includes(k) ? `comDetail('${r.market}','${r.code}')` : `detail('${k}','${r.market}','${r.code}',window._guruRows[${i}])`}"><td class="l name"><b>${esc(r.name)}</b><small>${r.code} · ${r.market}${r.sector ? ' · ' + esc(r.sector) : ''}</small></td>
+      <td class="num">${price(r.price, r.market)}</td><td class="num">${r.passed}/${r.total}</td>
+      <td class="l" style="white-space:normal;min-width:260px">${r.checks.map(c => `<span class="tag ${c.ok ? 'ok' : 'no'}" style="${c.ok == null ? 'opacity:.35' : ''}">${c.ok ? '✓' : c.ok === false ? '✗' : '–'} ${esc(c.label)}</span>`).join('')}</td>
+      <td class="l small" style="white-space:normal;min-width:220px">${extra(r)}</td><td class="num">${price(r.entry, r.market)}</td><td class="num down">${price(r.stop, r.market)}</td><td class="num up">${price(r.target, r.market)}</td></tr>`).join('')}</tbody></table></div>`;
+}
+function dalioBlock(G) {
+  const aw = G.all_weather || {}, q = G.dalio;
+  const t = (mk) => (aw[mk] || []).length ? `<div class="card"><h3>${mk === 'US' ? '🇺🇸 미국 ETF' : '🇰🇷 국내 상장 ETF'}</h3><div class="tablewrap"><table><thead><tr><th class="l">자산</th><th class="l">ETF</th><th>고전 올웨더</th><th>리스크패리티</th><th>계절 틸트</th><th>변동성</th><th>1Y</th></tr></thead><tbody>
+    ${aw[mk].map(r => `<tr><td class="l">${r.class}</td><td class="l">${esc(r.name)}</td><td class="num">${pct(r.classic).replace('+', '')}</td><td class="num">${pct(r.risk_parity).replace('+', '')}</td><td class="num"><b>${pct(r.season_tilt).replace('+', '')}</b></td><td class="num">${pct(r.vol, 0).replace('+', '')}</td><td class="num ${cls(r.ret1y)}">${pct(r.ret1y)}</td></tr>`).join('')}</tbody></table></div></div>` : '';
+  return `<div class="card" style="margin-top:12px"><h3>현재 계절: <span style="color:var(--accent2)">${q.quadrant}</span> <span class="muted small">${q.desc}</span></h3>
+    <div class="small muted">유리 자산: ${q.favored.join(' · ')} — 계절 틸트 = 고전 비중에 유리 자산 가중(1.1~1.4배) 후 정규화</div></div>
+    <div class="grid g2" style="margin-top:12px">${t('US')}${t('KR')}</div>`;
+}
+function bogleBlock(G) {
+  const rows = G.bogle || [];
+  return `<div class="grid g2" style="margin-top:12px"><div class="card"><h3>코어-위성 배분 가이드</h3>
+    <ul class="clean"><li>코어(광범위 지수 ETF) <b>70% 이상</b> — 시장 타이밍 없이 보유</li><li>위성(이 툴의 추세·가치·수급 전략) <b>30% 이하</b></li>
+    <li>주식:채권 비중은 레짐과 무관하게 고정 (예: 60:40, 또는 나이만큼 채권)</li><li>연 1회 또는 목표 대비 ±5%p 벗어나면 리밸런싱</li></ul>
+    <div class="note">보글 원칙상 매크로 레짐 점수는 위성 비중 조절에만 쓰고, 코어는 건드리지 않습니다.</div></div>
+    <div class="card"><h3>저비용 지수 ETF 성과</h3><div class="tablewrap"><table><thead><tr><th class="l">ETF</th><th>총보수*</th><th>1Y</th><th>변동성</th><th>최대낙폭</th></tr></thead><tbody>
+    ${rows.map(r => `<tr><td class="l"><b>${r.ticker}</b> <span class="small muted">${esc(r.name)}</span></td><td class="num">${r.fee}</td><td class="num ${cls(r.ret1y)}">${pct(r.ret1y)}</td><td class="num">${pct(r.vol, 0).replace('+', '')}</td><td class="num down">${pct(r.mdd, 0)}</td></tr>`).join('')}</tbody></table></div>
+    <div class="small dim">* 총보수는 참고용 고정값으로 운용사 공시와 다를 수 있습니다 (확실하지 않은 사실).</div></div></div>`;
+}
+
+/* ---------------- 신호 성과 ---------------- */
+function viewTracker() {
+  const T = D.track || {summary: {}, recent: []};
+  const nm = {trend: '추세추종', value: '가치투자', flow: '수급단타', oneil: '오닐 CAN SLIM'};
+  const sm = Object.entries(T.summary);
+  $('#app').innerHTML = `<h2 style="display:none"></h2><div class="muted small" style="margin-bottom:10px">'매수' 신호가 나온 날 기록 → 이후 일봉으로 목표/손절/만기 판정. 같은 날 목표·손절이 모두 닿으면 손절로 보수 처리. 수수료·세금·슬리피지 미반영.</div>
+    <div class="grid g3">${sm.length ? sm.map(([k, s]) => `<div class="card"><h3>${nm[k] || k}</h3><div class="plan"><div><small>신호</small><b>${s.signals}</b></div><div><small>종료</small><b>${s.closed}</b></div><div><small>진행</small><b>${s.open}</b></div>
+      <div><small>승률</small><b>${s.win_rate == null ? '-' : (s.win_rate * 100).toFixed(0) + '%'}</b></div><div><small>평균 수익</small><b class="${cls(s.avg_ret)}">${pct(s.avg_ret)}</b></div><div><small>평균 R</small><b>${sgn(s.avg_r)}</b></div></div></div>`).join('') : '<div class="empty">아직 기록된 신호가 없습니다. LIVE 모드로 며칠 돌면 쌓입니다.</div>'}</div>
+    <div class="section"><h2>최근 신호</h2></div><div class="tablewrap"><table><thead><tr><th class="l">일자</th><th class="l">전략</th><th class="l">종목</th><th>진입</th><th>손절</th><th>목표</th><th class="l">상태</th><th>수익률</th><th>R</th></tr></thead><tbody>
+    ${(T.recent || []).map(s => `<tr onclick="detail('${s.strategy}','${s.market}','${s.code}',${esc(JSON.stringify(s))})"><td class="l">${s.date}</td><td class="l">${nm[s.strategy] || s.strategy}</td><td class="l name"><b>${esc(s.name)}</b><small>${s.code} · ${s.market}</small></td>
+      <td class="num">${price(s.entry, s.market)}</td><td class="num">${price(s.stop, s.market)}</td><td class="num">${price(s.target, s.market)}</td>
+      <td class="l"><span class="tag">${s.status}</span></td><td class="num ${cls(s.ret)}">${pct(s.ret)}</td><td class="num">${sgn(s.r_mult)}</td></tr>`).join('')}</tbody></table></div>`;
+  $('#app').insertAdjacentHTML('afterbegin', paperBlock() + btBlock() + '<div class="section"><h2>규칙 전략 신호 성과</h2></div>');
+  drawPaperChart(); drawBtChart();
+}
+
+/* ---------------- 방법론 ---------------- */
+function viewMethod() {
+  const w = D.meta?.warnings || [];
+  $('#app').innerHTML = `<h2>방법론 · 데이터</h2><div class="grid g2">
+  <div class="card"><h3>매크로 레짐 점수 (0~100)</h3><ul class="clean small">
+    <li>구성요소별 신호 −1~+1 × 가중치 → 가중평균 → 50+50×평균</li><li>미국: S&P·나스닥 200일선 추세, VIX, 하이일드 스프레드(수준+1M 변화), 10Y-3M, 순유동성 3M, 실질금리, 달러, 시장폭</li>
+    <li>한국: 코스피·코스닥 추세, 원/달러 1M, 반도체지수, 시장폭, 외국인 20일 순매수(유니버스 합), 미국 레짐, VIX</li>
+    <li>권장 주식비중 = 20% + 0.8 × 점수 (방어 20% ~ 공격 100%)</li></ul></div>
+  <div class="card"><h3>공통 매매 계획</h3><ul class="clean small"><li>손절폭은 전략별 최소~최대 범위로 제한 (추세 2~12%, 가치 6~15%, 수급 2~5%, 오닐 7~8%)</li>
+    <li>국내 가격은 호가단위로 반올림 (진입 반올림, 손절 내림, 목표 올림)</li><li>손익비 = (목표−진입) ÷ (진입−손절)</li>
+    <li>포지션 = 원금 × 리스크% ÷ (진입−손절) — 손절 시 손실이 원금의 리스크%로 고정</li><li>신호: 매수점수와 매도점수를 함께 보고 '매수/관심/매도/중립' 분류</li></ul></div>
+  <div class="card"><h3>데이터 출처</h3><ul class="clean small"><li>국내 시세·시총·PER·ROE·외국인/기관 순매매: 네이버 금융 (실패 시 일봉은 Yahoo)</li><li>미국 시세·펀더멘털·지수·환율·원자재: Yahoo Finance (yfinance)</li>
+    <li>금리·유동성·경제지표: FRED · 국고채: 한국은행 ECOS(키 설정 시)</li><li>심리: CNN 공포탐욕, alternative.me · 13F: SEC EDGAR, 티커 변환 OpenFIGI</li>
+    <li>국내 PBR = PER × ROE 로 추정 (BPS 직접값 아님)</li></ul></div>
+  <div class="card"><h3>한계와 주의</h3><ul class="clean small"><li>장중 실시간이 아니라 하루 2회 스냅샷입니다</li><li>야후·네이버 비공식 경로는 구조 변경 시 깨질 수 있습니다 (아래 수집 경고 확인)</li>
+    <li>미국 '수급'은 투자자별 데이터가 아닌 거래량 프록시입니다</li><li>규칙 기반 점수이며 백테스트로 검증된 수익을 보장하지 않습니다</li></ul></div></div>
+  <div class="section"><h2>수집 경고</h2><span class="small muted">${D.meta?.n_warnings || 0}건</span></div>
+  <div class="card small">${w.length ? w.map(x => `<div class="muted">· ${esc(x)}</div>`).join('') : '<span class="muted">경고 없음</span>'}</div>
+  <div class="small dim" style="margin-top:8px">분석 종목: KR ${D.meta?.counts?.KR ?? '-'} · US ${D.meta?.counts?.US ?? '-'} · 시작 ${D.meta?.started_at} → 완료 ${D.meta?.updated_at}</div>`;
+}
+
+/* ---------------- AI 직원 위원회 ---------------- */
+const CUI = {strat: 'deep_value', mk: 'ALL', filter: 'ALL', q: '', basket: new Set(), cap: 100000000};
+const AG = ['buffett', 'munger', 'graham', 'lynch', 'druckenmiller'];
+const sigCls = s => s === '사자' ? 's-매수' : s === '팔자' ? 's-매도' : s === '기권' ? '' : 's-중립';
+function agBadge(x) { return `<span class="tag ${sigCls(x.l)}" style="${x.ab ? 'opacity:.4' : ''}">${x.l}${x.ab ? '' : ' ' + x.c}</span>${x.src === 'LLM' ? '<sup class="dim">AI</sup>' : ''}`; }
+function blendWeights(rows, k) {
+  const st = D.com.strategies[k], cap = D.com.max_position, sc = {};
+  rows.forEach(r => sc[r.market + ':' + r.code] = r.conv[k].score);
+  let w = {}, flat = null;
+  const vals = Object.values(sc);
+  if (st.mode === 'dollar_neutral') {
+    const L = vals.filter(v => v > 0).reduce((a, b) => a + b, 0), S = -vals.filter(v => v < 0).reduce((a, b) => a + b, 0);
+    if (L < 1e-9 && S < 1e-9) flat = '편입 가능한 종목 없음'; else if (L < 1e-9) flat = '롱 쪽 없음 — 달러 중립 불가'; else if (S < 1e-9) flat = '숏(회피) 쪽 없음 — 달러 중립 불가 (드러켄밀러 팔자 필요)';
+    else for (const [t, s] of Object.entries(sc)) w[t] = s / (s > 0 ? L : S) * 0.5;
+  } else {
+    const G = vals.reduce((a, b) => a + Math.abs(b), 0);
+    if (G < 1e-9) flat = '모든 종목 확신 0 — 전액 현금'; else for (const [t, s] of Object.entries(sc)) w[t] = s / G;
+  }
+  const clamps = [];
+  for (const t in w) if (Math.abs(w[t]) > cap) { clamps.push([t, w[t], Math.sign(w[t]) * cap]); w[t] = Math.sign(w[t]) * cap; }
+  const longs = Object.values(w).filter(v => v > 0).reduce((a, b) => a + b, 0), shorts = -Object.values(w).filter(v => v < 0).reduce((a, b) => a + b, 0);
+  return {w, clamps, flat, longs, shorts, cash: Math.max(0, 1 - longs)};
+}
+function marketCards() {
+  const mc = D.com.market_card || {}, rg = D.macro?.regime || {};
+  return Object.entries(mc).map(([k, m]) => `<div class="card"><h3>${k === 'KR' ? '🇰🇷' : '🇺🇸'} 오늘 시황 카드 · ${m.index}</h3>
+    <div style="display:flex;gap:8px;align-items:baseline;flex-wrap:wrap"><span class="kpi" style="font-size:22px">${m.phase}</span><span class="tag" style="font-size:13px">${m.mood}</span>
+    <span class="small muted">고점대비 ${pct(m.drawdown)} · 200일선 ${m.above200 ? '위' : '아래'} · ${m.vol_text}</span></div>
+    ${rg[k] ? `<div class="small muted" style="margin-top:6px">매크로 레짐 <b class="${rg[k].cls}">${rg[k].score.toFixed(0)}</b> ${rg[k].label} · 권장 주식비중 ${rg[k].exposure}%</div>` : ''}
+    <div class="small dim" style="margin-top:4px">원 저장소처럼 5명의 판단은 재무만 보고, 시황은 별도 참고용입니다.</div></div>`).join('');
+}
+function viewCommittee() {
+  if (!D.com) return $('#app').innerHTML = '<div class="empty">committee.json 이 없습니다.</div>';
+  const S = D.com.strategies;
+  $('#app').innerHTML = `<h2>AI 직원 위원회 · 버핏 · 멍거 · 그레이엄 · 린치 · 드러켄밀러</h2>
+    <div class="muted small" style="margin-bottom:10px">5명이 같은 재무 스냅샷(최소 4개 기간)을 보고 각자 사자·팔자·중립과 확신도(0~100)를 냅니다. 의견은 AI가, 비중은 계산식이 정합니다 — 선택한 전략으로 표를 섞어 목표 비중을 만들고, 한 종목 최대 ${(D.com.max_position * 100).toFixed(0)}%로 자른 뒤 나머지는 현금입니다. ${D.com.llm ? '<b>LLM 모드 켜짐</b>(상위 종목, AI 표시)' : '판단 엔진: 체크리스트 규칙(무료)'}</div>
+    ${myBlock()}
+    <div class="grid g2">${marketCards()}</div>
+    <div class="controls" style="margin-top:14px">
+      <div class="seg" id="cst">${Object.entries(S).map(([k, s]) => `<button data-v="${k}" class="${CUI.strat === k ? 'on' : ''}">${s.name}</button>`).join('')}</div>
+      <div class="seg" id="cmk">${['ALL', 'KR', 'US'].map(x => `<button data-v="${x}" class="${CUI.mk === x ? 'on' : ''}">${{ALL: '전체', KR: '국내', US: '미국'}[x]}</button>`).join('')}</div>
+      <div class="seg" id="cfl">${[['ALL', '전체'], ['BULL', '사자 다수'], ['SPLIT', '의견 갈림'], ['BEAR', '팔자 다수']].map(([v, n]) => `<button data-v="${v}" class="${CUI.filter === v ? 'on' : ''}">${n}</button>`).join('')}</div>
+      <input id="cq" placeholder="종목 검색" value="${esc(CUI.q)}" style="width:140px">
+    </div>
+    <div class="small muted" style="margin-bottom:8px">${esc(S[CUI.strat].desc)} · 가중치: ${Object.entries(S[CUI.strat].weights).map(([a, w]) => `${D.com.agents[a].name} ${w}배`).join(', ')}</div>
+    <div class="grid" style="grid-template-columns:minmax(0,1fr) 340px;align-items:start" id="cgrid"><div id="ctbl"></div><div id="cbasket"></div></div>`;
+  const re = () => viewCommittee();
+  $('#cst').onclick = e => { if (e.target.dataset.v) { CUI.strat = e.target.dataset.v; re(); } };
+  $('#cmk').onclick = e => { if (e.target.dataset.v) { CUI.mk = e.target.dataset.v; re(); } };
+  $('#cfl').onclick = e => { if (e.target.dataset.v) { CUI.filter = e.target.dataset.v; re(); } };
+  $('#cq').oninput = e => { CUI.q = e.target.value; comTable(); };
+  if (window.innerWidth < 900) $('#cgrid').style.gridTemplateColumns = '1fr';
+  comTable(); comBasket(); renderMy();
+  $('#mylist').addEventListener('keydown', e => { if (e.key === 'Enter') saveMy(); });
+}
+function comTable() {
+  const k = CUI.strat, q = CUI.q.trim().toLowerCase();
+  let rows = D.com.rows.filter(r => (CUI.mk === 'ALL' || r.market === CUI.mk) && (!q || r.name.toLowerCase().includes(q) || r.code.toLowerCase().includes(q)));
+  if (CUI.filter === 'SPLIT') rows = rows.filter(r => r.split);
+  if (CUI.filter === 'BULL') rows = rows.filter(r => r.n_bull >= 3);
+  if (CUI.filter === 'BEAR') rows = rows.filter(r => r.n_bear >= 3);
+  rows = rows.slice().sort((a, b) => b.conv[k].score - a.conv[k].score || b.conv[k].conv - a.conv[k].conv).slice(0, 250);
+  const used = Object.keys(D.com.strategies[k].weights);
+  $('#ctbl').innerHTML = rows.length ? `<div class="tablewrap"><table><thead><tr><th></th><th class="l">종목</th><th>현재가</th>
+    ${AG.map(a => `<th class="l" style="${used.includes(a) ? '' : 'opacity:.45'}">${D.com.agents[a].name.split(' ').pop()}</th>`).join('')}<th>확신</th><th>사자/팔자</th></tr></thead><tbody>
+    ${rows.map(r => { const id = r.market + ':' + r.code, c = r.conv[k]; return `<tr>
+      <td onclick="event.stopPropagation()"><input type="checkbox" ${CUI.basket.has(id) ? 'checked' : ''} onchange="toggleBasket('${id}',this.checked)"></td>
+      <td class="l name" onclick="comDetail('${r.market}','${r.code}')"><b>${esc(r.name)}</b><small>${r.code} · ${r.exchange || r.market}${r.split ? ' · <span style="color:var(--warn)">의견 갈림</span>' : ''}</small></td>
+      <td class="num" onclick="comDetail('${r.market}','${r.code}')">${price(r.price, r.market)}<br><span class="dim small">PER ${f2(r.pe, 1)}</span></td>
+      ${AG.map(a => `<td class="l" onclick="comDetail('${r.market}','${r.code}')" style="${used.includes(a) ? '' : 'opacity:.45'}">${agBadge(r.agents[a])}</td>`).join('')}
+      <td class="num ${cls(c.conv)}" onclick="comDetail('${r.market}','${r.code}')"><b>${sgn(c.conv)}</b></td><td class="num">${r.n_bull}/${r.n_bear}</td></tr>`; }).join('')}</tbody></table></div>
+    <div class="small dim" style="margin-top:6px">${rows.length}종목 · 체크하면 오른쪽 포트폴리오에 담김 · 흐린 열은 이 전략에서 표가 반영되지 않는 직원</div>` : '<div class="empty">조건에 맞는 종목이 없습니다.</div>';
+}
+function toggleBasket(id, on) { on ? CUI.basket.add(id) : CUI.basket.delete(id); comBasket(); }
+function comBasket() {
+  const k = CUI.strat, st = D.com.strategies[k];
+  let rows = D.com.rows.filter(r => CUI.basket.has(r.market + ':' + r.code)), auto = false;
+  if (!rows.length) { auto = true; rows = D.com.rows.filter(r => CUI.mk === 'ALL' || r.market === CUI.mk).slice().sort((a, b) => b.conv[k].score - a.conv[k].score).slice(0, 5); }
+  const b = blendWeights(rows, k), name = id => { const r = rows.find(x => x.market + ':' + x.code === id); return r ? r.name : id; };
+  const ordered = Object.entries(b.w).sort((x, y) => y[1] - x[1]);
+  $('#cbasket').innerHTML = `<div class="card"><h3>목표 비중 · ${st.name}</h3>
+    <div class="small muted">${auto ? '선택한 종목이 없어 확신 상위 5종목으로 예시 계산' : rows.length + '종목 선택'} · 모드 ${{long_only: '롱 온리', long_short: '롱숏', dollar_neutral: '달러 중립'}[st.mode]}</div>
+    ${b.flat ? `<div class="note">${b.flat}</div>` : ''}
+    <div style="margin:8px 0">${ordered.map(([id, w]) => `<div class="brk" style="grid-template-columns:1fr 90px 52px"><span>${esc(name(id))}</span><span class="b"><i style="width:${Math.abs(w) / D.com.max_position * 100}%;background:${w >= 0 ? 'var(--up)' : 'var(--down)'}"></i></span><span class="num" style="text-align:right">${(w * 100).toFixed(1)}%</span></div>`).join('')}
+      <div class="brk" style="grid-template-columns:1fr 90px 52px"><b>현금</b><span class="b"><i style="width:${Math.min(100, b.cash * 100)}%;background:var(--sub)"></i></span><b class="num" style="text-align:right">${(b.cash * 100).toFixed(1)}%</b></div></div>
+    ${b.shorts > 0 ? `<div class="small muted">음수 = 숏(국내 개인은 '보유 시 매도·회피'로 해석) 합계 ${(b.shorts * 100).toFixed(1)}%</div>` : ''}
+    ${b.clamps.length ? `<div class="note"><b>리스크 한도가 깎은 내역</b><br>${b.clamps.map(([id, a, c]) => `${esc(name(id))}: ${(a * 100).toFixed(1)}% → ${(c * 100).toFixed(0)}%`).join('<br>')}</div>` : ''}
+    <div class="controls" style="margin-top:8px"><label class="small">투자원금 <input type="number" value="${CUI.cap}" style="width:130px" oninput="CUI.cap=+this.value;comBasket()"></label></div>
+    <div class="small">${ordered.filter(([, w]) => w > 0).map(([id, w]) => { const r = rows.find(x => x.market + ':' + x.code === id); const amt = CUI.cap * w; return `${esc(name(id))} <b class="num">${Math.round(amt).toLocaleString()}</b>${r && r.market === 'KR' ? ` (≈${Math.floor(amt / r.price).toLocaleString()}주)` : ''}`; }).join('<br>')}</div>
+    <div class="small dim" style="margin-top:8px">원 저장소 규칙: 기권 제외·중립은 투표 / 롱 온리 직원의 '팔자'는 비중만 낮추고 숏 근거는 아님 / 점수 합으로 정규화 후 종목당 ${(D.com.max_position * 100).toFixed(0)}% 상한, 남는 몫은 현금.</div>
+    ${CUI.basket.size ? `<button class="icon-btn" style="margin-top:8px" onclick="CUI.basket.clear();viewCommittee()">선택 초기화</button>` : ''}</div>`;
+}
+async function comDetail(mk, code) {
+  const r = D.com.rows.find(x => x.market === mk && x.code === code);
+  const j = await fetch(`data/committee/${mk}_${code}.json`).then(x => x.ok ? x.json() : null).catch(() => null);
+  if (!r || !j) return;
+  const A = j.agents, bulls = AG.filter(a => A[a].signal === 'bullish' && !A[a].abstained), bears = AG.filter(a => A[a].signal === 'bearish');
+  const card = a => { const x = A[a], m = D.com.agents[a]; return `<div class="card"><div style="display:flex;justify-content:space-between;gap:8px"><b>${m.name}</b><span><span class="tag ${sigCls(x.label)}">${x.label}</span> <b class="num">${x.confidence}</b>${x.source === 'LLM' ? ' <span class="tag">AI</span>' : ''}</span></div>
+    <div class="small dim">${esc(m.role)} · 보유 ${m.horizon}${m.approach === 'long_short' ? ' · 숏 가능' : ''}</div>
+    <ul class="clean small" style="margin-top:6px">${x.reasons.map(t => `<li>${esc(t)}</li>`).join('')}</ul>
+    ${x.flips?.length ? `<div class="note small" style="margin:6px 0"><b>의견이 바뀌는 조건</b><br>${x.flips.map(esc).join('<br>')}</div>` : ''}
+    <div>${(x.checks || []).map(c => `<span class="tag ${c.ok ? 'ok' : c.ok === false ? 'no' : ''}" style="${c.ok == null ? 'opacity:.4' : ''}">${c.ok ? '✓' : c.ok === false ? '✗' : '–'} ${esc(c.label)} <span class="dim">${esc(c.value)}</span></span>`).join('')}</div>
+    ${x.rule ? `<div class="small dim" style="margin-top:6px">규칙 엔진 판단: ${x.rule.label} ${x.rule.confidence}</div>` : ''}</div>`; };
+  const per = j.periods || [];
+  const fp = (v, p) => v == null ? '-' : p ? (v * 100).toFixed(1) + '%' : (Math.abs(v) >= 1000 ? Math.round(v).toLocaleString() : v.toFixed(2));
+  openModal(`<h3 style="font-size:18px">${esc(r.name)} <span class="muted small">${code} · ${mk} · ${price(r.price, mk)} · PER ${f2(r.pe, 1)} · PBR ${f2(r.pb, 2)}</span></h3>
+    <div class="plan">${Object.entries(D.com.strategies).map(([k, s]) => `<div><small>${s.name} 확신</small><b class="${cls(r.conv[k].conv)}">${sgn(r.conv[k].conv)}</b></div>`).join('')}<div><small>사자 / 팔자</small><b>${r.n_bull} / ${r.n_bear}</b></div></div>
+    ${r.split ? `<div class="grid g2" style="margin-bottom:12px"><div class="card" style="border-color:var(--up)"><h3>사자 쪽 근거</h3>${bulls.map(a => `<div class="small"><b>${D.com.agents[a].name}</b> (${A[a].confidence}) ${esc(A[a].reasons.join(' / '))}</div>`).join('<br>')}</div>
+      <div class="card" style="border-color:var(--down)"><h3>팔자 쪽 근거</h3>${bears.map(a => `<div class="small"><b>${D.com.agents[a].name}</b> (${A[a].confidence}) ${esc(A[a].reasons.join(' / '))}</div>`).join('<br>')}</div></div>` : ''}
+    <div class="grid g2">${AG.map(card).join('')}</div>
+    <div class="section"><h2>재무 스냅샷</h2><span class="small muted">${mk === 'KR' ? (per[0]?.source === 'DART' ? 'DART 사업보고서 3개년 + 최신 분기보고서 TTM(직전 연간+올해 누적−전년 동기 누적) · 지배주주 기준 ROE·BPS · 부채=부채비율(총부채/자본)' : '네이버 기업실적(연간 확정치 + 최근 4분기 합산 TTM) · 부채=부채비율, 유동=당좌비율') : 'Yahoo 연간 재무제표 + TTM'}</span></div>
+    <div class="tablewrap"><table><thead><tr><th class="l">기간</th><th>매출성장</th><th>매출총이익률</th><th>영업이익률</th><th>순이익률</th><th>ROE</th><th>부채(배)</th><th>유동/당좌</th><th>EPS</th><th>BPS</th><th>FCF/주</th></tr></thead><tbody>
+    ${per.map(p => `<tr><td class="l">${esc(p.period)}</td><td class="num ${cls(p.rev_growth)}">${fp(p.rev_growth, 1)}</td><td class="num">${fp(p.gross_margin, 1)}</td><td class="num">${fp(p.op_margin, 1)}</td><td class="num">${fp(p.net_margin, 1)}</td><td class="num">${fp(p.roe, 1)}</td><td class="num">${fp(p.de)}</td><td class="num">${fp(p.current_ratio)}</td><td class="num">${fp(p.eps)}</td><td class="num">${fp(p.bvps)}</td><td class="num">${fp(p.fcfps)}</td></tr>`).join('')}</tbody></table></div>
+    <div style="margin-top:10px"><button class="icon-btn" onclick="closeModal();detail('trend','${mk}','${code}')">차트·추세 계획 보기 →</button></div>`);
+}
+
+/* ---------------- 위원회 모의매매 ---------------- */
+let PAPER_SEL = null;
+function paperBlock() {
+  const P = D.paper;
+  if (!P || !P.funds?.length) return `<div class="section"><h2>AI 위원회 모의매매</h2></div><div class="empty">아직 기록이 없습니다. LIVE 모드로 첫 실행되는 주부터 가상 펀드 6개(전략 3 × 국내·미국)가 매매를 시작합니다.</div>`;
+  const R = P.rules, sel = PAPER_SEL || P.funds[0].id, f = P.funds.find(x => x.id === sel) || P.funds[0];
+  const card = x => `<div class="card click ${x.id === f.id ? 'on' : ''}" style="${x.id === f.id ? 'border-color:var(--accent)' : ''}" onclick="PAPER_SEL='${x.id}';viewTracker()">
+    <div style="display:flex;justify-content:space-between"><b>${x.strategy_name}</b><span class="small muted">${x.market === 'KR' ? '🇰🇷 국내' : '🇺🇸 미국'}</span></div>
+    <div class="kpi ${cls(x.ret)}" style="font-size:22px">${pct(x.ret, 2)}</div>
+    <div class="small muted">벤치(${x.market === 'KR' ? '코스피' : 'S&P500'}) <span class="${cls(x.bench_ret)}">${pct(x.bench_ret, 2)}</span> · MDD <span class="down">${pct(x.mdd, 1)}</span></div>
+    <div class="small"><span class="tag ${x.status === '정상' ? '' : x.status === '정지' ? 's-매도' : 's-관심'}">${x.status}</span> 롱 ${(x.long_w * 100).toFixed(0)}%${x.short_w > 0 ? ` · 숏 ${(x.short_w * 100).toFixed(0)}%` : ''} · ${x.positions.length}종목 · 시작 ${x.start}</div></div>`;
+  return `<div class="section"><h2>AI 위원회 모의매매</h2><span class="small muted">가짜 돈(국내 1억원 / 미국 $10만)으로 실제 종가에 체결 · 장부 ${P.ledger_n}건 <span class="tag ${P.ledger_ok ? 'ok' : 's-매도'}">${P.ledger_ok ? '해시 체인 무결성 OK' : '장부 변조 감지'}</span></span></div>
+    <div class="note small">원 저장소 규칙: 주 1회 리밸런싱 · 전략별 확신 상위 ${R.basket}종목(롱숏은 하위 ${R.basket}종목 숏) · 종목당 ${(R.max_position * 100).toFixed(0)}% 상한 · 고점 대비 −${(R.halve_dd * 100).toFixed(0)}% 절반 운용, −${(R.stop_dd * 100).toFixed(0)}% 전액 현금 후 정지 · 체결 ±${R.spread_bps}bp · 국내 수수료 ${(R.kr_commission * 100).toFixed(3)}% + 매도세 ${(R.kr_sell_tax * 100).toFixed(2)}% · 국내는 공매도 대신 롱 온리. 과거 성과는 미래 수익을 보장하지 않습니다.</div>
+    ${(D.alerts?.recent || []).length ? `<div class="card" style="margin-bottom:12px"><h3>최근 알림 <span class="small muted">메일 설정 시 같은 내용이 발송됩니다</span></h3>
+      ${D.alerts.recent.slice(0, 8).map(a => `<details style="margin:4px 0"><summary class="small"><span class="tag ${a.level === 'warn' ? 's-관심' : ''}">${a.ts}</span> ${esc(a.title)}</summary><div class="small muted" style="padding:4px 0 4px 16px">${a.lines.map(esc).join('<br>')}</div></details>`).join('')}</div>` : ''}
+    <div class="grid g3">${P.funds.map(card).join('')}</div>
+    <div class="card" style="margin-top:12px"><h3>${f.strategy_name} · ${f.market} 수익 곡선 <span class="small muted">NAV ${price(f.nav, f.market)} · 마지막 리밸런싱 ${f.last_rebal_week || '-'}</span></h3>
+      <div class="legend"><span><i style="background:#7c9cff"></i>펀드 NAV</span><span><i style="background:#8b94a7"></i>벤치마크(같은 원금)</span></div><div id="pchart" class="chart sm"></div></div>
+    <div class="grid g2" style="margin-top:12px"><div class="card"><h3>현재 보유</h3>${f.positions.length ? `<div class="tablewrap"><table><thead><tr><th class="l">종목</th><th>수량</th><th>현재가</th><th>평가액</th><th>비중</th></tr></thead><tbody>
+      ${f.positions.map(p => `<tr onclick="comDetail('${f.market}','${p.code}')"><td class="l">${esc(p.name)} <span class="dim small">${p.code}</span></td><td class="num ${p.shares < 0 ? 'down' : ''}">${p.shares.toLocaleString()}</td><td class="num">${price(p.price, f.market)}</td><td class="num">${price(p.value, f.market)}</td><td class="num">${(p.weight * 100).toFixed(1)}%</td></tr>`).join('')}</tbody></table></div>` : '<div class="muted small">보유 없음 (전액 현금)</div>'}</div>
+      <div class="card"><h3>장부 (최근)</h3><div class="tablewrap" style="max-height:340px;overflow:auto"><table><thead><tr><th class="l">일자</th><th class="l">내용</th><th>수량</th><th>체결가</th><th>비용</th></tr></thead><tbody>
+      ${P.recent.filter(r => r.fund === f.id).slice(0, 60).map(r => r.type === 'rebalance' ? `<tr><td class="l">${r.ts}</td><td class="l" colspan="4"><b>${esc(r.note)}</b></td></tr>`
+        : `<tr><td class="l">${r.ts}</td><td class="l">${r.qty > 0 ? '매수' : '매도'} ${esc((f.positions.find(p => p.code === r.ticker) || {}).name || r.ticker)}</td><td class="num ${r.qty > 0 ? 'up' : 'down'}">${r.qty.toLocaleString()}</td><td class="num">${price(r.price, f.market)}</td><td class="num">${price(r.cost, f.market)}</td></tr>`).join('')}</tbody></table></div>
+        <div class="small dim" style="margin-top:6px">각 기록은 직전 기록의 해시를 포함해 저장되므로, 과거 체결을 고치면 무결성 검사에서 드러납니다.</div></div></div>`;
+}
+function drawPaperChart() {
+  const P = D.paper; if (!P || !P.funds?.length || !$('#pchart')) return;
+  const f = P.funds.find(x => x.id === (PAPER_SEL || P.funds[0].id)) || P.funds[0];
+  const ch = LightweightCharts.createChart($('#pchart'), {...chartTheme(), localization: {priceFormatter: v => price(v, f.market)}});
+  ch.addLineSeries({color: '#7c9cff', lineWidth: 2}).setData(f.history.map(h => ({time: h.d, value: h.nav})));
+  const b = f.history.filter(h => h.bench != null);
+  if (b.length) ch.addLineSeries({color: '#8b94a7', lineWidth: 1, lineStyle: 2}).setData(b.map(h => ({time: h.d, value: h.bench})));
+  ch.timeScale().fitContent();
+}
+
+/* ---------------- 내 종목 점검 ---------------- */
+let MYLIST = '';
+try { MYLIST = localStorage.qdMyList || ''; } catch (e) {}
+const SIG_L = {B: '사자', S: '팔자', N: '중립', A: '기권'};
+function matchStocks(text) {
+  const toks = text.split(/[,\n;/]+|\s{2,}/).map(s => s.trim()).filter(Boolean);
+  const rows = D.com.rows, found = [], miss = [];
+  for (const t of toks) {
+    const u = t.toUpperCase().replace(/\s/g, '');
+    let r = rows.find(x => x.code.toUpperCase() === u) || rows.find(x => x.name.replace(/\s/g, '').toUpperCase() === u)
+      || rows.find(x => x.name.replace(/\s/g, '').toUpperCase().includes(u));
+    if (!r && /^\d{1,6}$/.test(u)) r = rows.find(x => x.code === u.padStart(6, '0'));
+    if (r) { if (!found.includes(r)) found.push(r); } else miss.push(t);
+  }
+  return {found, miss};
+}
+function myBlock() {
+  return `<div class="card" style="margin-bottom:14px"><h3>내 종목 점검 <span class="small muted">종목명·종목코드·티커를 쉼표로 적으면 5명의 판단을 바로 보여줍니다 (이 브라우저에 기억)</span></h3>
+    <div class="controls"><input id="mylist" style="flex:1;min-width:260px" placeholder="예: 삼성전자, 000660, AAPL, LS ELECTRIC" value="${esc(MYLIST)}">
+    <button class="icon-btn" onclick="saveMy()">점검</button></div><div id="myres"></div></div>`;
+}
+function saveMy() { MYLIST = $('#mylist').value; try { localStorage.qdMyList = MYLIST; } catch (e) {} renderMy(); }
+function renderMy() {
+  const el = $('#myres'); if (!el) return;
+  if (!MYLIST.trim()) return el.innerHTML = '';
+  const {found, miss} = matchStocks(MYLIST), prev = D.comPrev?.signals || {}, k = CUI.strat;
+  const rows = found.map(r => {
+    const now = AG.map(a => r.agents[a].ab ? 'A' : ({사자: 'B', 팔자: 'S', 중립: 'N'})[r.agents[a].l]).join('');
+    const pv = prev[r.market + ':' + r.code];
+    return {r, now, pv, changed: pv && pv !== now};
+  }).sort((a, b) => (b.changed - a.changed));
+  el.innerHTML = `${miss.length ? `<div class="small muted">찾지 못함: ${miss.map(esc).join(', ')} — 대시보드 유니버스(코스피200·코스닥150·S&P500·나스닥100) 밖이거나 이름이 다릅니다</div>` : ''}
+    ${rows.length ? `<div class="tablewrap" style="margin-top:8px"><table><thead><tr><th class="l">종목</th><th>현재가</th>${AG.map(a => `<th class="l">${D.com.agents[a].name.split(' ').pop()}</th>`).join('')}<th>${D.com.strategies[k].name} 확신</th><th class="l">지난주(${esc(D.comPrev?.week || '-')}) 대비</th></tr></thead><tbody>
+    ${rows.map(({r, now, pv, changed}) => `<tr onclick="comDetail('${r.market}','${r.code}')" style="${changed ? 'background:color-mix(in srgb,var(--warn) 10%,transparent)' : ''}">
+      <td class="l name" style="${changed ? 'background:color-mix(in srgb,var(--warn) 10%,var(--panel))' : ''}"><b>${esc(r.name)}</b><small>${r.code} · ${r.market}</small></td><td class="num">${price(r.price, r.market)}</td>
+      ${AG.map(a => `<td class="l">${agBadge(r.agents[a])}</td>`).join('')}<td class="num ${cls(r.conv[k].conv)}"><b>${sgn(r.conv[k].conv)}</b></td>
+      <td class="l small">${!pv ? '<span class="dim">기록 없음</span>' : changed ? AG.map((a, i) => pv[i] !== now[i] ? `<b style="color:var(--warn)">${D.com.agents[a].name.split(' ').pop()} ${SIG_L[pv[i]]}→${SIG_L[now[i]]}</b>` : '').filter(Boolean).join('<br>') : '<span class="dim">변화 없음</span>'}</td></tr>`).join('')}</tbody></table></div>` : ''}`;
+}
+
+/* ---------------- 국내 백테스트 ---------------- */
+let BT_SEL = 'deep_value';
+function btBlock() {
+  const B = D.bt;
+  if (!B) return `<div class="section"><h2>국내 백테스트 · DART 과거공시</h2></div><div class="empty">DART_API_KEY 설정 후 첫 실행 주에 생성됩니다. 과거공시는 실행당 80종목씩 모으므로 전 종목 반영까지 며칠 걸립니다.</div>`;
+  const S = B.strategies, s = S[BT_SEL] || Object.values(S)[0], R = B.rules;
+  const card = ([k, v]) => `<div class="card click" style="${k === BT_SEL ? 'border-color:var(--accent)' : ''}" onclick="BT_SEL='${k}';viewTracker()"><b>${v.name}</b>
+    <div class="kpi ${cls(v.stats.total)}" style="font-size:22px">${pct(v.stats.total, 1)}</div>
+    <div class="small muted">연 ${pct(v.stats.cagr, 1)} · 샤프 ${f2(v.stats.sharpe, 2)} · MDD <span class="down">${pct(v.stats.mdd, 1)}</span></div>
+    <div class="small muted">코스피 ${pct(v.stats.bench_total, 1)} (MDD ${pct(v.stats.bench_mdd, 1)}) · 연회전 ${f2(v.stats.turnover, 1)}배${v.stats.stopped_on ? ` · <span class="down">${v.stats.stopped_on} 정지</span>` : ''}</div></div>`;
+  const sc = B.scorecard || {};
+  return `<div class="section"><h2>국내 백테스트 · DART 과거공시 (시점 기준)</h2><span class="small muted">${B.start} ~ ${B.end} · ${B.universe_n}종목 · 주간 리밸런싱 ${s.stats.n_rebal}회 · 생성 ${B.generated}</span></div>
+    <div class="note small">각 리밸런싱 날짜에 <b>그날까지 접수된</b> 사업·분기보고서만으로 5명이 판단합니다(미래 정보 차단). 운용 규칙은 모의매매와 같습니다(상위 ${R.basket}종목 · 종목당 ${(R.max_position * 100).toFixed(0)}% · −${(R.halve_dd * 100).toFixed(0)}% 절반 · −${(R.stop_dd * 100).toFixed(0)}% 정지 · 수수료 ${(R.commission * 100).toFixed(3)}% + 매도세 ${(R.sell_tax * 100).toFixed(2)}% · ±${R.spread_bps}bp, 롱 온리).
+      <br><b>주의:</b> 유니버스가 '현재' 시총 상위 종목이라 생존자 편향으로 성과가 실제보다 좋게 나올 수 있고, 정정공시 이전 원본 수치는 반영하지 못합니다. 과거 성과는 미래 수익을 보장하지 않습니다.</div>
+    <div class="grid g3">${Object.entries(S).map(card).join('')}</div>
+    <div class="card" style="margin-top:12px"><h3>${s.name} 누적 수익 (1억원 기준)</h3><div class="legend"><span><i style="background:#20d3c2"></i>전략</span><span><i style="background:#8b94a7"></i>코스피(같은 원금)</span></div><div id="btchart" class="chart sm"></div></div>
+    <div class="grid g2" style="margin-top:12px"><div class="card"><h3>연도별 수익률</h3><div class="tablewrap"><table><thead><tr><th class="l">연도</th><th>전략</th><th>코스피</th><th>초과</th></tr></thead><tbody>
+      ${s.yearly.map(y => `<tr><td class="l">${y.year}</td><td class="num ${cls(y.ret)}">${pct(y.ret, 1)}</td><td class="num ${cls(y.bench)}">${pct(y.bench, 1)}</td><td class="num ${cls(y.ret - y.bench)}">${pct(y.ret - y.bench, 1)}</td></tr>`).join('')}</tbody></table></div>
+      <h3 style="margin-top:12px">마지막 보유</h3><div class="small">${s.holdings.map(h => `${esc(h.name)} ${(h.weight * 100).toFixed(1)}%`).join(' · ') || '없음'}</div></div>
+      <div class="card"><h3>직원별 성적표 <span class="small muted">판단 후 보유기간 코스피 대비 초과수익</span></h3><div class="tablewrap"><table><thead><tr><th class="l">직원</th><th>기간</th><th>사자 횟수</th><th>사자 후 초과</th><th>사자 적중</th><th>팔자 횟수</th><th>팔자 후 초과</th><th>팔자 적중</th><th>IC</th></tr></thead><tbody>
+      ${Object.values(sc).map(a => `<tr><td class="l">${a.name}</td><td class="num">${a.horizon === 252 ? '1년' : '6개월'}</td><td class="num">${a.bull_n}</td><td class="num ${cls(a.bull_avg)}">${pct(a.bull_avg, 1)}</td><td class="num">${a.bull_hit == null ? '-' : (a.bull_hit * 100).toFixed(0) + '%'}</td>
+        <td class="num">${a.bear_n}</td><td class="num ${cls(a.bear_avg)}">${pct(a.bear_avg, 1)}</td><td class="num">${a.bear_hit == null ? '-' : (a.bear_hit * 100).toFixed(0) + '%'}</td><td class="num">${f2(a.ic, 2)}</td></tr>`).join('')}</tbody></table></div>
+      <div class="small dim" style="margin-top:6px">월 1회 표본. 적중 = 사자 후 초과수익 &gt; 0, 팔자 후 초과수익 &lt; 0. IC = 확신(부호 포함)과 초과수익의 상관계수. 마지막 1년(드러켄밀러 6개월) 판단은 아직 채점 불가.</div></div></div>`;
+}
+function drawBtChart() {
+  const B = D.bt; if (!B || !$('#btchart')) return;
+  const s = B.strategies[BT_SEL] || Object.values(B.strategies)[0];
+  const ch = LightweightCharts.createChart($('#btchart'), {...chartTheme(), localization: {priceFormatter: v => Math.round(v).toLocaleString('ko-KR')}});
+  ch.addLineSeries({color: '#20d3c2', lineWidth: 2}).setData(s.nav.map(([t, v]) => ({time: t, value: v})));
+  ch.addLineSeries({color: '#8b94a7', lineWidth: 1, lineStyle: 2}).setData(s.bench.map(([t, v]) => ({time: t, value: v})));
+  ch.timeScale().fitContent();
+}
+
+load();

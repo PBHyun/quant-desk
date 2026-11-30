@@ -1,0 +1,113 @@
+"""미국 데이터: 유니버스(위키피디아 S&P500·나스닥100), 일봉·펀더멘털(Yahoo Finance)."""
+import io
+import os
+import time
+from concurrent.futures import ThreadPoolExecutor
+
+import pandas as pd
+
+import config as C
+from util import log, now_kst, read_json, safe, session, write_json
+
+UNI_CACHE = os.path.join(C.STATE_DIR, "us_universe.json")
+FUND_CACHE = os.path.join(C.STATE_DIR, "us_fundamentals.json")
+
+
+def _wiki_table(url: str, sym_cols=("Symbol", "Ticker")) -> pd.DataFrame:
+    html = session().get(url, timeout=30).text
+    for t in pd.read_html(io.StringIO(html)):
+        sym = next((c for c in sym_cols if c in t.columns), None)
+        if sym and len(t) > 90:
+            name = next((c for c in ("Security", "Company") if c in t.columns), None)
+            sec = next((c for c in ("GICS Sector", "GICS sector") if c in t.columns), None)
+            return pd.DataFrame({"code": t[sym].astype(str).str.replace(".", "-", regex=False),
+                                 "name": t[name] if name else t[sym],
+                                 "sector": t[sec] if sec else ""})
+    raise ValueError("table not found")
+
+
+def universe() -> pd.DataFrame:
+    frames = []
+    if C.US_INCLUDE_SP500:
+        df = safe(lambda: _wiki_table("https://en.wikipedia.org/wiki/List_of_S%26P_500_companies"), None, "S&P500 목록")
+        if df is not None:
+            df["index"] = "S&P500"
+            frames.append(df)
+    if C.US_INCLUDE_NDX:
+        df = safe(lambda: _wiki_table("https://en.wikipedia.org/wiki/Nasdaq-100"), None, "NDX 목록")
+        if df is not None:
+            df["index"] = "NDX"
+            frames.append(df)
+    if frames:
+        uni = pd.concat(frames).drop_duplicates("code")
+        extra = pd.DataFrame({"code": [t for t in C.US_EXTRA if t not in set(uni["code"])]})
+        extra["name"], extra["sector"], extra["index"] = extra["code"], "", "추가"
+        uni = pd.concat([uni, extra], ignore_index=True)
+        write_json(UNI_CACHE, uni.to_dict("records"))
+    else:
+        cached = read_json(UNI_CACHE, [])
+        log.warning("미국 유니버스 캐시 사용 (%d)", len(cached))
+        uni = pd.DataFrame(cached)
+    uni["market"] = "US"
+    log.info("미국 유니버스 %d 종목", len(uni))
+    return uni
+
+
+def prices(tickers: list[str]) -> dict[str, pd.DataFrame]:
+    import yfinance as yf
+    out = {}
+    for i in range(0, len(tickers), 100):
+        chunk = tickers[i:i + 100]
+        df = safe(lambda: yf.download(chunk, period="2y", interval="1d", auto_adjust=True,
+                                      group_by="ticker", threads=True, progress=False), None, "yahoo 일봉")
+        if df is None:
+            continue
+        for t in chunk:
+            try:
+                d = df[t].rename(columns=str.lower)[["open", "high", "low", "close", "volume"]].dropna()
+                d.index = pd.to_datetime(d.index).tz_localize(None)
+                if len(d) >= 60:
+                    out[t] = d
+            except Exception:
+                pass
+        time.sleep(1)
+    log.info("미국 일봉 %d 종목 수집", len(out))
+    return out
+
+
+FUND_FIELDS = ["trailingPE", "forwardPE", "priceToBook", "returnOnEquity", "returnOnAssets", "profitMargins",
+               "operatingMargins", "grossMargins", "earningsGrowth", "earningsQuarterlyGrowth", "revenueGrowth",
+               "debtToEquity", "freeCashflow", "marketCap", "dividendYield", "pegRatio", "trailingPegRatio",
+               "heldPercentInstitutions", "targetMeanPrice", "recommendationMean", "numberOfAnalystOpinions",
+               "bookValue", "trailingEps", "forwardEps", "sector", "industry", "shortName", "currentRatio",
+               "enterpriseToEbitda", "beta", "sharesOutstanding", "totalRevenue", "dividendRate"]
+
+
+def _info(t: str) -> dict:
+    import yfinance as yf
+    info = yf.Ticker(t).info or {}
+    return {k: info.get(k) for k in FUND_FIELDS}
+
+
+def fundamentals(tickers: list[str]) -> dict[str, dict]:
+    """하루 1회만 새로 받고 나머지는 캐시 (Yahoo 호출 제한 대응)."""
+    cache = read_json(FUND_CACHE, {}) or {}
+    today = now_kst().strftime("%Y-%m-%d")
+    if cache.get("_date") == today and len(cache) > len(tickers) * 0.7:
+        log.info("미국 펀더멘털 캐시 사용 (%s)", today)
+        return cache
+    fresh = {"_date": today}
+
+    def job(t):
+        time.sleep(0.15)
+        return t, safe(lambda: _info(t), None, f"info {t}")
+
+    with ThreadPoolExecutor(6) as ex:
+        for t, d in ex.map(job, tickers):
+            if d and any(v is not None for v in d.values()):
+                fresh[t] = d
+            elif t in cache:
+                fresh[t] = cache[t]
+    write_json(FUND_CACHE, fresh)
+    log.info("미국 펀더멘털 %d 종목", len(fresh) - 1)
+    return fresh

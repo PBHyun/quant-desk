@@ -1,0 +1,169 @@
+"""국내 재무: 금융감독원 DART 오픈API (환경변수 DART_API_KEY, opendart.fss.or.kr 무료 발급).
+종목당 2~4회 호출:
+  1) 최신 사업보고서(11011) → 당기·전기·전전기 3개 연도 (손익·현금흐름은 연간, 재무상태는 기말)
+  2) 올해 최신 분기/반기 보고서(11014→11012→11013) → TTM = 직전 연간 + 올해 누적 − 전년 동기 누적
+지배주주 순이익·지배지분 자본 기준으로 ROE/BPS 계산, 주식수 = 지배순이익 ÷ 기본주당이익으로 추정.
+연결(CFS) 우선, 없으면 별도(OFS). 실패하면 data_fin 이 네이버로 폴백."""
+import io
+import os
+import time
+import zipfile
+import xml.etree.ElementTree as ET
+
+import config as C
+from util import log, now_kst, read_json, session, write_json
+
+API = "https://opendart.fss.or.kr/api"
+CORP_CACHE = os.path.join(C.STATE_DIR, "dart_corp.json")
+KEY = lambda: os.environ.get("DART_API_KEY")
+
+# (키, account_id 후보, account_nm 후보, 재무제표 구분)
+ACCOUNTS = [
+    ("revenue", ["ifrs-full_Revenue", "ifrs_Revenue"], ["매출액", "수익(매출액)", "영업수익", "매출"], ("IS", "CIS")),
+    ("gross", ["ifrs-full_GrossProfit", "ifrs_GrossProfit"], ["매출총이익"], ("IS", "CIS")),
+    ("op", ["dart_OperatingIncomeLoss"], ["영업이익", "영업이익(손실)"], ("IS", "CIS")),
+    ("ni", ["ifrs-full_ProfitLoss", "ifrs_ProfitLoss"], ["당기순이익", "당기순이익(손실)", "분기순이익", "반기순이익"], ("IS", "CIS")),
+    ("ni_parent", ["ifrs-full_ProfitLossAttributableToOwnersOfParent"], ["지배기업의 소유주에게 귀속되는 당기순이익", "지배기업 소유주지분"], ("IS", "CIS")),
+    ("eps", ["ifrs-full_BasicEarningsLossPerShare", "ifrs_BasicEarningsLossPerShare"], ["기본주당이익", "기본주당이익(손실)", "기본주당순이익"], ("IS", "CIS")),
+    ("equity", ["ifrs-full_Equity", "ifrs_Equity"], ["자본총계"], ("BS",)),
+    ("equity_parent", ["ifrs-full_EquityAttributableToOwnersOfParent"], ["지배기업 소유주지분", "지배기업의 소유주에게 귀속되는 자본"], ("BS",)),
+    ("liab", ["ifrs-full_Liabilities", "ifrs_Liabilities"], ["부채총계"], ("BS",)),
+    ("ca", ["ifrs-full_CurrentAssets", "ifrs_CurrentAssets"], ["유동자산"], ("BS",)),
+    ("cl", ["ifrs-full_CurrentLiabilities", "ifrs_CurrentLiabilities"], ["유동부채"], ("BS",)),
+    ("ocf", ["ifrs-full_CashFlowsFromUsedInOperatingActivities"], ["영업활동현금흐름", "영업활동으로 인한 현금흐름"], ("CF",)),
+    ("capex", ["ifrs-full_PurchaseOfPropertyPlantAndEquipment"], ["유형자산의 취득"], ("CF",)),
+]
+FLOW = {"revenue", "gross", "op", "ni", "ni_parent", "eps", "ocf", "capex"}
+
+
+def _amt(x):
+    if x in (None, "", "-"):
+        return None
+    try:
+        return float(str(x).replace(",", ""))
+    except ValueError:
+        return None
+
+
+def corp_map() -> dict:
+    """종목코드 → DART 고유번호(8자리). 30일 캐시."""
+    cache = read_json(CORP_CACHE, {}) or {}
+    if cache.get("_date", "") >= (now_kst().strftime("%Y-%m") + "-00") and len(cache) > 1000:
+        return cache
+    r = session().get(f"{API}/corpCode.xml", params={"crtfc_key": KEY()}, timeout=60)
+    z = zipfile.ZipFile(io.BytesIO(r.content))
+    root = ET.fromstring(z.read(z.namelist()[0]))
+    m = {"_date": now_kst().strftime("%Y-%m-%d")}
+    for el in root.iter("list"):
+        sc = (el.findtext("stock_code") or "").strip()
+        if sc:
+            m[sc] = el.findtext("corp_code").strip()
+    write_json(CORP_CACHE, m)
+    log.info("DART 고유번호 %d개", len(m) - 1)
+    return m
+
+
+def _report(corp: str, year: int, code: str) -> list | None:
+    s = session()
+    for fs in ("CFS", "OFS"):
+        j = s.get(f"{API}/fnlttSinglAcntAll.json", timeout=30, params={
+            "crtfc_key": KEY(), "corp_code": corp, "bsns_year": str(year), "reprt_code": code, "fs_div": fs}).json()
+        time.sleep(0.12)
+        if j.get("status") == "000" and j.get("list"):
+            return j["list"]
+        if j.get("status") == "020":
+            raise RuntimeError("DART 일일 호출 한도 초과")
+    return None
+
+
+def _pick(rows: list, key: str):
+    _, ids, names, sjs = next(a for a in ACCOUNTS if a[0] == key)
+    cand = [r for r in rows if r.get("sj_div") in sjs]
+    for i in ids:
+        for r in cand:
+            if r.get("account_id") == i:
+                return r
+    for n in names:
+        for r in cand:
+            if r.get("account_nm", "").replace(" ", "") == n.replace(" ", ""):
+                return r
+    return None
+
+
+def _cols(rows: list, cols: list[str]) -> list[dict]:
+    """여러 열(당기/전기/전전기 …)을 기간별 dict 로."""
+    out = [{} for _ in cols]
+    for key, *_ in ACCOUNTS:
+        r = _pick(rows, key)
+        if r is None:
+            continue
+        for i, c in enumerate(cols):
+            out[i][key] = _amt(r.get(c))
+    return out
+
+
+def _derive(d: dict, label: str) -> dict:
+    div = lambda a, b: a / b if a is not None and b not in (None, 0) else None
+    ni_p = d.get("ni_parent") if d.get("ni_parent") is not None else d.get("ni")
+    eq_p = d.get("equity_parent") if d.get("equity_parent") is not None else d.get("equity")
+    shares = div(ni_p, d.get("eps")) if d.get("eps") else None
+    if shares is not None and shares <= 0:
+        shares = None
+    fcf = (d["ocf"] - abs(d["capex"])) if d.get("ocf") is not None and d.get("capex") is not None else None
+    rev = d.get("revenue")
+    return {"period": label, "revenue": rev, "gross_margin": div(d.get("gross"), rev), "op_margin": div(d.get("op"), rev),
+            "net_margin": div(d.get("ni"), rev), "roe": div(ni_p, eq_p), "de": div(d.get("liab"), d.get("equity")),
+            "current_ratio": div(d.get("ca"), d.get("cl")), "eps": d.get("eps"), "bvps": div(eq_p, shares),
+            "fcfps": div(fcf, shares), "dps": None, "rev_growth": None, "source": "DART"}
+
+
+def history(stock_code: str, cmap: dict) -> list[dict] | None:
+    corp = cmap.get(stock_code)
+    if not corp:
+        return None
+    y = now_kst().year
+    annual, fy = None, None
+    for yr in (y - 1, y - 2):
+        annual = _report(corp, yr, "11011")
+        if annual:
+            fy = yr
+            break
+    if not annual:
+        return None
+    a = _cols(annual, ["thstrm_amount", "frmtrm_amount", "bfefrmtrm_amount"])
+    periods = [_derive(a[i], f"{fy - i}.12") for i in range(3) if a[i].get("revenue") is not None]
+
+    # 최신 분기 TTM
+    for code, mm in (("11014", "09"), ("11012", "06"), ("11013", "03")):
+        if fy + 1 > y:
+            break
+        q = _report(corp, fy + 1, code)
+        if not q:
+            continue
+        cur_add = _cols(q, ["thstrm_add_amount"])[0]
+        cur_amt = _cols(q, ["thstrm_amount"])[0]
+        prev_add = _cols(q, ["frmtrm_add_amount"])[0]
+        prev_amt = _cols(q, ["frmtrm_amount"])[0]
+        ttm = {}
+        for k, *_ in ACCOUNTS:
+            if k in FLOW:
+                # 손익: 누적(add) 값, 1분기 보고서는 누적 칸이 비어 당기 값 사용. 현금흐름은 thstrm 자체가 누적
+                ytd = cur_add.get(k) if cur_add.get(k) is not None else cur_amt.get(k)
+                pytd = prev_add.get(k) if prev_add.get(k) is not None else prev_amt.get(k)
+                base = a[0].get(k)
+                ttm[k] = base + ytd - pytd if None not in (base, ytd, pytd) else None
+            else:
+                ttm[k] = cur_amt.get(k)  # 재무상태: 분기말 잔액
+        if ttm.get("revenue") is not None:
+            periods.insert(0, _derive(ttm, f"TTM {fy + 1}.{mm}"))
+        break
+    if len(periods) < 4:  # TTM 이 없으면(연초) 한 해 더 과거 사업보고서로 4개 기간 확보
+        old = _report(corp, fy - 3, "11011")
+        if old:
+            d = _cols(old, ["thstrm_amount"])[0]
+            if d.get("revenue") is not None:
+                periods.append(_derive(d, f"{fy - 3}.12"))
+    for i in range(len(periods) - 1):
+        a0, b0 = periods[i]["revenue"], periods[i + 1]["revenue"]
+        periods[i]["rev_growth"] = (a0 / b0 - 1) if a0 and b0 else None
+    return periods or None
