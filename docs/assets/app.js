@@ -209,7 +209,7 @@ async function detail(k, mk, code, planOverride) {
   const r = planOverride || findRow(k, mk, code) || {};
   const others = ['trend', 'value', 'flow'].map(s => [s, findRow(s, mk, code)]).filter(x => x[1]);
   const cap0 = mk === 'US' ? 100000 : 100000000;
-  openModal(`<h3 style="font-size:18px">${esc(r.name || code)} <span class="muted small">${code} · ${mk}${r.sector ? ' · ' + esc(r.sector) : ''}</span></h3>
+  openModal(`<h3 style="font-size:18px">${esc(r.name || code)} <span class="muted small">${code} · ${mk}${r.sector ? ' · ' + esc(r.sector) : ''}</span> <button class="icon-btn" style="font-size:12px" onclick="printReport('${mk}','${code}')">🖨 상담용 PDF</button></h3>
     <div class="small muted">${others.map(([s, o]) => `<span class="tag">${{trend: '추세', value: '가치', flow: '수급'}[s]} 매수 ${o.buy.toFixed(0)} / 매도 ${o.sell.toFixed(0)} <span class="s-${o.signal}" style="padding:0 4px;border-radius:4px">${o.signal}</span></span>`).join('')}</div>
     ${r.entry ? `<div class="plan"><div><small>진입가 · ${esc(r.entry_type)}</small><b>${price(r.entry, mk)}</b></div>
       <div><small>손절가</small><b class="down">${price(r.stop, mk)}</b> <span class="small dim">${pct(-r.risk_pct)}</span></div>
@@ -404,7 +404,8 @@ function viewCommittee() {
       <div class="seg" id="cfl">${[['ALL', '전체'], ['BULL', '사자 다수'], ['SPLIT', '의견 갈림'], ['BEAR', '팔자 다수']].map(([v, n]) => `<button data-v="${v}" class="${CUI.filter === v ? 'on' : ''}">${n}</button>`).join('')}</div>
       <input id="cq" placeholder="종목 검색" value="${esc(CUI.q)}" style="width:140px">
     </div>
-    <div class="small muted" style="margin-bottom:8px">${esc(S[CUI.strat].desc)} · 가중치: ${Object.entries(S[CUI.strat].weights).map(([a, w]) => `${D.com.agents[a].name} ${w}배`).join(', ')}</div>
+    <div class="small muted" style="margin-bottom:8px">${esc(S[CUI.strat].desc)} · 가중치: ${Object.entries(S[CUI.strat].weights).map(([a, w]) => { const m = D.com.multipliers?.KR?.[a] ?? 1; return `${D.com.agents[a].name} ${w}배${m !== 1 ? ` <b style="color:${m > 1 ? 'var(--good)' : 'var(--bad)'}">(국내 ×${m.toFixed(2)})</b>` : ''}`; }).join(', ')}
+      ${D.com.multipliers?.source ? `<br><span class="dim">국내 직원 가중치는 ${D.com.multipliers.source} 백테스트 성적표로 조정 (미국은 채점 기록이 없어 기본값)</span>` : ''}</div>
     <div class="grid" style="grid-template-columns:minmax(0,1fr) 340px;align-items:start" id="cgrid"><div id="ctbl"></div><div id="cbasket"></div></div>`;
   const re = () => viewCommittee();
   $('#cst').onclick = e => { if (e.target.dataset.v) { CUI.strat = e.target.dataset.v; re(); } };
@@ -473,7 +474,7 @@ async function comDetail(mk, code) {
     <div class="section"><h2>재무 스냅샷</h2><span class="small muted">${mk === 'KR' ? (per[0]?.source === 'DART' ? 'DART 사업보고서 3개년 + 최신 분기보고서 TTM(직전 연간+올해 누적−전년 동기 누적) · 지배주주 기준 ROE·BPS · 부채=부채비율(총부채/자본)' : '네이버 기업실적(연간 확정치 + 최근 4분기 합산 TTM) · 부채=부채비율, 유동=당좌비율') : 'Yahoo 연간 재무제표 + TTM'}</span></div>
     <div class="tablewrap"><table><thead><tr><th class="l">기간</th><th>매출성장</th><th>매출총이익률</th><th>영업이익률</th><th>순이익률</th><th>ROE</th><th>부채(배)</th><th>유동/당좌</th><th>EPS</th><th>BPS</th><th>FCF/주</th></tr></thead><tbody>
     ${per.map(p => `<tr><td class="l">${esc(p.period)}</td><td class="num ${cls(p.rev_growth)}">${fp(p.rev_growth, 1)}</td><td class="num">${fp(p.gross_margin, 1)}</td><td class="num">${fp(p.op_margin, 1)}</td><td class="num">${fp(p.net_margin, 1)}</td><td class="num">${fp(p.roe, 1)}</td><td class="num">${fp(p.de)}</td><td class="num">${fp(p.current_ratio)}</td><td class="num">${fp(p.eps)}</td><td class="num">${fp(p.bvps)}</td><td class="num">${fp(p.fcfps)}</td></tr>`).join('')}</tbody></table></div>
-    <div style="margin-top:10px"><button class="icon-btn" onclick="closeModal();detail('trend','${mk}','${code}')">차트·추세 계획 보기 →</button></div>`);
+    <div style="margin-top:10px;display:flex;gap:8px"><button class="icon-btn" onclick="closeModal();detail('trend','${mk}','${code}')">차트·추세 계획 보기 →</button><button class="icon-btn" onclick="printReport('${mk}','${code}')">🖨 상담용 PDF</button></div>`);
 }
 
 /* ---------------- 위원회 모의매매 ---------------- */
@@ -559,28 +560,107 @@ function btBlock() {
   const card = ([k, v]) => `<div class="card click" style="${k === BT_SEL ? 'border-color:var(--accent)' : ''}" onclick="BT_SEL='${k}';viewTracker()"><b>${v.name}</b>
     <div class="kpi ${cls(v.stats.total)}" style="font-size:22px">${pct(v.stats.total, 1)}</div>
     <div class="small muted">연 ${pct(v.stats.cagr, 1)} · 샤프 ${f2(v.stats.sharpe, 2)} · MDD <span class="down">${pct(v.stats.mdd, 1)}</span></div>
-    <div class="small muted">코스피 ${pct(v.stats.bench_total, 1)} (MDD ${pct(v.stats.bench_mdd, 1)}) · 연회전 ${f2(v.stats.turnover, 1)}배${v.stats.stopped_on ? ` · <span class="down">${v.stats.stopped_on} 정지</span>` : ''}</div></div>`;
+    <div class="small muted">코스피 ${pct(v.stats.bench_total, 1)} (MDD ${pct(v.stats.bench_mdd, 1)}) · 연회전 ${f2(v.stats.turnover, 1)}배${v.stats.stopped_on ? ` · <span class="down">${v.stats.stopped_on} 정지</span>` : ''}</div>
+    ${v.stats_base ? `<div class="small dim">기본 가중치였다면 ${pct(v.stats_base.total, 1)} (MDD ${pct(v.stats_base.mdd, 1)})</div>` : ''}</div>`;
   const sc = B.scorecard || {};
   return `<div class="section"><h2>국내 백테스트 · DART 과거공시 (시점 기준)</h2><span class="small muted">${B.start} ~ ${B.end} · ${B.universe_n}종목 · 주간 리밸런싱 ${s.stats.n_rebal}회 · 생성 ${B.generated}</span></div>
     <div class="note small">각 리밸런싱 날짜에 <b>그날까지 접수된</b> 사업·분기보고서만으로 5명이 판단합니다(미래 정보 차단). 운용 규칙은 모의매매와 같습니다(상위 ${R.basket}종목 · 종목당 ${(R.max_position * 100).toFixed(0)}% · −${(R.halve_dd * 100).toFixed(0)}% 절반 · −${(R.stop_dd * 100).toFixed(0)}% 정지 · 수수료 ${(R.commission * 100).toFixed(3)}% + 매도세 ${(R.sell_tax * 100).toFixed(2)}% · ±${R.spread_bps}bp, 롱 온리).
       <br><b>주의:</b> 유니버스가 '현재' 시총 상위 종목이라 생존자 편향으로 성과가 실제보다 좋게 나올 수 있고, 정정공시 이전 원본 수치는 반영하지 못합니다. 과거 성과는 미래 수익을 보장하지 않습니다.</div>
     <div class="grid g3">${Object.entries(S).map(card).join('')}</div>
-    <div class="card" style="margin-top:12px"><h3>${s.name} 누적 수익 (1억원 기준)</h3><div class="legend"><span><i style="background:#20d3c2"></i>전략</span><span><i style="background:#8b94a7"></i>코스피(같은 원금)</span></div><div id="btchart" class="chart sm"></div></div>
-    <div class="grid g2" style="margin-top:12px"><div class="card"><h3>연도별 수익률</h3><div class="tablewrap"><table><thead><tr><th class="l">연도</th><th>전략</th><th>코스피</th><th>초과</th></tr></thead><tbody>
-      ${s.yearly.map(y => `<tr><td class="l">${y.year}</td><td class="num ${cls(y.ret)}">${pct(y.ret, 1)}</td><td class="num ${cls(y.bench)}">${pct(y.bench, 1)}</td><td class="num ${cls(y.ret - y.bench)}">${pct(y.ret - y.bench, 1)}</td></tr>`).join('')}</tbody></table></div>
+    <div class="card" style="margin-top:12px"><h3>${s.name} 누적 수익 (1억원 기준)</h3><div class="legend"><span><i style="background:#20d3c2"></i>점수표 가중치</span><span><i style="background:#f5b021"></i>기본 가중치</span><span><i style="background:#8b94a7"></i>코스피(같은 원금)</span></div><div id="btchart" class="chart sm"></div></div>
+    <div class="grid g2" style="margin-top:12px"><div class="card"><h3>연도별 수익률</h3><div class="tablewrap"><table><thead><tr><th class="l">연도</th><th>점수표 가중</th><th>기본 가중</th><th>코스피</th><th>초과</th></tr></thead><tbody>
+      ${s.yearly.map(y => `<tr><td class="l">${y.year}</td><td class="num ${cls(y.ret)}">${pct(y.ret, 1)}</td><td class="num ${cls(y.ret_base)}">${pct(y.ret_base, 1)}</td><td class="num ${cls(y.bench)}">${pct(y.bench, 1)}</td><td class="num ${cls(y.ret - y.bench)}">${pct(y.ret - y.bench, 1)}</td></tr>`).join('')}</tbody></table></div>
       <h3 style="margin-top:12px">마지막 보유</h3><div class="small">${s.holdings.map(h => `${esc(h.name)} ${(h.weight * 100).toFixed(1)}%`).join(' · ') || '없음'}</div></div>
-      <div class="card"><h3>직원별 성적표 <span class="small muted">판단 후 보유기간 코스피 대비 초과수익</span></h3><div class="tablewrap"><table><thead><tr><th class="l">직원</th><th>기간</th><th>사자 횟수</th><th>사자 후 초과</th><th>사자 적중</th><th>팔자 횟수</th><th>팔자 후 초과</th><th>팔자 적중</th><th>IC</th></tr></thead><tbody>
+      <div class="card"><h3>직원별 성적표 <span class="small muted">판단 후 보유기간 코스피 대비 초과수익</span></h3><div class="tablewrap"><table><thead><tr><th class="l">직원</th><th>기간</th><th>사자 횟수</th><th>사자 후 초과</th><th>사자 적중</th><th>팔자 횟수</th><th>팔자 후 초과</th><th>팔자 적중</th><th>IC</th><th>IC t값</th><th>채점일</th><th>가중치 배수</th></tr></thead><tbody>
       ${Object.values(sc).map(a => `<tr><td class="l">${a.name}</td><td class="num">${a.horizon === 252 ? '1년' : '6개월'}</td><td class="num">${a.bull_n}</td><td class="num ${cls(a.bull_avg)}">${pct(a.bull_avg, 1)}</td><td class="num">${a.bull_hit == null ? '-' : (a.bull_hit * 100).toFixed(0) + '%'}</td>
-        <td class="num">${a.bear_n}</td><td class="num ${cls(a.bear_avg)}">${pct(a.bear_avg, 1)}</td><td class="num">${a.bear_hit == null ? '-' : (a.bear_hit * 100).toFixed(0) + '%'}</td><td class="num">${f2(a.ic, 2)}</td></tr>`).join('')}</tbody></table></div>
-      <div class="small dim" style="margin-top:6px">월 1회 표본. 적중 = 사자 후 초과수익 &gt; 0, 팔자 후 초과수익 &lt; 0. IC = 확신(부호 포함)과 초과수익의 상관계수. 마지막 1년(드러켄밀러 6개월) 판단은 아직 채점 불가.</div></div></div>`;
+        <td class="num">${a.bear_n}</td><td class="num ${cls(a.bear_avg)}">${pct(a.bear_avg, 1)}</td><td class="num">${a.bear_hit == null ? '-' : (a.bear_hit * 100).toFixed(0) + '%'}</td><td class="num">${f2(a.ic, 2)}</td><td class="num">${f2(a.ic_t, 1)}</td><td class="num">${a.n_dates ?? '-'}</td><td class="num"><b style="color:${(a.mult ?? 1) > 1 ? 'var(--good)' : (a.mult ?? 1) < 1 ? 'var(--bad)' : 'var(--sub)'}">×${f2(a.mult ?? 1, 2)}</b></td></tr>`).join('')}</tbody></table></div>
+      <div class="small dim" style="margin-top:6px">월 1회 표본. 적중 = 사자 후 초과수익 &gt; 0, 팔자 후 초과수익 &lt; 0. IC = 판단 날짜마다 확신(부호 포함)과 이후 수익률의 순위상관, t값 = IC 평균 ÷ 표준편차 × √날짜수. 가중치 배수 = clip(1 + ${B.alloc?.slope ?? 0.25} × t, ${B.alloc?.floor ?? 0.25}, ${B.alloc?.cap ?? 2}) — 채점일 ${B.alloc?.min_evidence ?? 20}개 미만이면 ×1. 백테스트 안에서는 각 시점까지 채점이 끝난 판단만 사용. 마지막 1년(드러켄밀러 6개월) 판단은 아직 채점 불가.</div></div></div>`;
 }
 function drawBtChart() {
   const B = D.bt; if (!B || !$('#btchart')) return;
   const s = B.strategies[BT_SEL] || Object.values(B.strategies)[0];
   const ch = LightweightCharts.createChart($('#btchart'), {...chartTheme(), localization: {priceFormatter: v => Math.round(v).toLocaleString('ko-KR')}});
   ch.addLineSeries({color: '#20d3c2', lineWidth: 2}).setData(s.nav.map(([t, v]) => ({time: t, value: v})));
+  if (s.nav_base) ch.addLineSeries({color: '#f5b021', lineWidth: 1}).setData(s.nav_base.map(([t, v]) => ({time: t, value: v})));
   ch.addLineSeries({color: '#8b94a7', lineWidth: 1, lineStyle: 2}).setData(s.bench.map(([t, v]) => ({time: t, value: v})));
   ch.timeScale().fitContent();
+}
+
+/* ---------------- 상담용 1장 리포트 (PDF 저장) ---------------- */
+// 고객 자료 하단 표기 — 필요 시 수정
+const PB_CONTACT = {name: '이제현 PB', org: '한국투자증권 분당PB센터', tel: '031-8038-7133', mail: '114004@koreainvestment.com'};
+async function printReport(mk, code) {
+  const w = window.open('', '_blank');
+  if (!w) return alert('팝업이 차단되었습니다. 이 사이트의 팝업을 허용해 주세요.');
+  w.document.write('<p style="font-family:sans-serif;padding:20px">리포트 만드는 중…</p>');
+  const [cj, com] = await Promise.all([fetch(`data/charts/${mk}_${code}.json`).then(r => r.ok ? r.json() : null).catch(() => null),
+    fetch(`data/committee/${mk}_${code}.json`).then(r => r.ok ? r.json() : null).catch(() => null)]);
+  const cr = D.com?.rows.find(x => x.market === mk && x.code === code);
+  const plans = ['trend', 'value', 'flow'].map(k => [k, findRow(k, mk, code)]).filter(x => x[1]);
+  const name = cr?.name || plans[0]?.[1]?.name || code, px = cr?.price ?? plans[0]?.[1]?.price;
+  const rg = D.macro?.regime?.[mk];
+  // 차트 이미지 (밝은 테마로 별도 렌더)
+  let img = '';
+  if (cj) {
+    const box = document.createElement('div');
+    box.style.cssText = 'position:fixed;left:-9999px;top:0;width:900px;height:165px';
+    document.body.appendChild(box);
+    const ch = LightweightCharts.createChart(box, {width: 900, height: 165, layout: {background: {color: '#ffffff'}, textColor: '#333'},
+      grid: {vertLines: {color: '#eee'}, horzLines: {color: '#eee'}}, localization: {priceFormatter: v => mk === 'US' ? v.toFixed(2) : Math.round(v).toLocaleString('ko-KR')}});
+    const bars = cj.bars.slice(-130);
+    const cs = ch.addCandlestickSeries({upColor: '#e5484d', downColor: '#2f6fed', borderUpColor: '#e5484d', borderDownColor: '#2f6fed', wickUpColor: '#e5484d', wickDownColor: '#2f6fed'});
+    cs.setData(bars.map(b => ({time: b[0], open: b[1], high: b[2], low: b[3], close: b[4]})));
+    const closes = cj.bars.map(b => b[4]);
+    [[20, '#16a394'], [60, '#5b7cfa'], [120, '#9b6bf2']].forEach(([n, c]) => {
+      const pts = [];
+      for (let i = n - 1; i < closes.length; i++) { let s = 0; for (let k = i - n + 1; k <= i; k++) s += closes[k]; pts.push({time: cj.bars[i][0], value: s / n}); }
+      ch.addLineSeries({color: c, lineWidth: 1, priceLineVisible: false, lastValueVisible: false}).setData(pts.filter(p => p.time >= bars[0][0]));
+    });
+    const tp = plans.find(([k]) => k === 'trend')?.[1];
+    if (tp?.entry) { cs.createPriceLine({price: tp.entry, color: '#d99a00', lineStyle: 2, title: '진입'}); cs.createPriceLine({price: tp.stop, color: '#2f6fed', lineStyle: 2, title: '손절'}); cs.createPriceLine({price: tp.target, color: '#e5484d', lineStyle: 2, title: '목표'}); }
+    ch.timeScale().fitContent();
+    await new Promise(r => setTimeout(r, 300));
+    img = ch.takeScreenshot().toDataURL('image/png');
+    ch.remove(); box.remove();
+  }
+  const pc = x => !isNum(x) ? '-' : (x > 0 ? '+' : '') + (x * 100).toFixed(1) + '%';
+  const sigTxt = {사자: '매수', 팔자: '매도', 중립: '중립', 기권: '자료부족'};
+  const A = com?.agents || {};
+  const agentRows = AG.filter(a => A[a]).map(a => `<tr><td><b>${D.com.agents[a].name}</b></td>
+    <td class="c ${A[a].label === '사자' ? 'pos' : A[a].label === '팔자' ? 'neg' : ''}">${sigTxt[A[a].label] || A[a].label}<br><span class="s">${A[a].confidence || ''}</span></td>
+    <td>${(A[a].reasons || []).map(esc).join('<br>')}${A[a].flips?.length ? `<div class="flip">판단이 바뀌는 조건: ${A[a].flips.map(esc).join(' / ')}</div>` : ''}</td></tr>`).join('');
+  const planRows = plans.map(([k, r]) => `<tr><td>${{trend: '추세추종', value: '가치', flow: '수급(단기)'}[k]}</td><td class="c">${r.signal}</td><td class="r">${price(r.entry, mk)}<br><span class="s">${esc(r.entry_type || '')}</span></td>
+    <td class="r neg">${price(r.stop, mk)}<br><span class="s">${pc(-r.risk_pct)}</span></td><td class="r pos">${price(r.target, mk)}<br><span class="s">${pc(r.reward_pct)}</span></td><td class="r">${f2(r.rr, 2)}</td><td class="c">${esc(r.horizon || '')}</td></tr>`).join('');
+  const per = (com?.periods || []).slice(0, 3);
+  const fp = (v, p) => v == null ? '-' : p ? (v * 100).toFixed(1) + '%' : (Math.abs(v) >= 1000 ? Math.round(v).toLocaleString() : v.toFixed(2));
+  const today = D.meta?.updated_at || '';
+  w.document.open();
+  w.document.write(`<!doctype html><html lang="ko"><head><meta charset="utf-8"><title>${esc(name)} 종목 점검 리포트</title>
+  <style>@page{size:A4;margin:9mm 10mm}*{box-sizing:border-box}body{font-family:Pretendard,"Malgun Gothic","Apple SD Gothic Neo",sans-serif;color:#1d2230;font-size:9.5pt;margin:0}
+  h1{font-size:18pt;margin:0}h2{font-size:10.5pt;margin:8px 0 4px;padding-bottom:3px;border-bottom:2px solid #1d2230}
+  .hd{display:flex;justify-content:space-between;align-items:flex-end;border-bottom:3px solid #1d2230;padding-bottom:6px}.s{color:#6b7280;font-size:8.5pt}
+  table{width:100%;border-collapse:collapse;font-size:8.5pt}th,td{border-bottom:1px solid #e3e6ec;padding:2px 5px;vertical-align:top;text-align:left}th{background:#f3f5f8;font-weight:600}
+  .c{text-align:center}.r{text-align:right;font-variant-numeric:tabular-nums}.pos{color:#d6343a}.neg{color:#2563d6}.flip{margin-top:3px;color:#8a5a00;font-size:8.5pt}
+  .kpis{display:flex;gap:8px;margin:6px 0}.kpis div{flex:1;background:#f3f5f8;border-radius:6px;padding:6px 8px}.kpis b{display:block;font-size:12pt}
+  img{width:100%;border:1px solid #e3e6ec;border-radius:4px}.ft{margin-top:10px;padding-top:6px;border-top:1px solid #c9ced8;font-size:8pt;color:#6b7280;line-height:1.5}
+  .no-print{position:fixed;top:8px;right:8px}@media print{.no-print{display:none}}</style></head><body>
+  <button class="no-print" onclick="print()" style="padding:8px 14px;font-size:11pt">PDF로 저장 / 인쇄</button>
+  <div class="hd"><div><h1>${esc(name)} <span class="s" style="font-size:10pt">${code} · ${mk === 'KR' ? '국내' : '미국'}</span></h1>
+    <div class="s">종목 점검 리포트 · 기준 ${esc(today)} KST</div></div><div class="r"><b style="font-size:14pt">${price(px, mk)}</b><br><span class="s">PER ${f2(cr?.pe, 1)} · PBR ${f2(cr?.pb, 2)}</span></div></div>
+  <div class="kpis"><div><span class="s">시장 국면(${mk === 'KR' ? '코스피' : 'S&P500'})</span><b>${D.com?.market_card?.[mk] ? D.com.market_card[mk].phase + ' · ' + D.com.market_card[mk].mood : '-'}</b></div>
+    <div><span class="s">매크로 레짐 / 권장 주식비중</span><b>${rg ? rg.score.toFixed(0) + '점 ' + rg.label.split(' ')[0] + ' / ' + rg.exposure + '%' : '-'}</b></div>
+    <div><span class="s">5인 위원회 매수 / 매도</span><b>${cr ? cr.n_bull + ' / ' + cr.n_bear : '-'}</b></div>
+    <div><span class="s">딥밸류 · 인플렉션 확신</span><b>${cr ? sgn(cr.conv.deep_value.conv) + ' · ' + sgn(cr.conv.inflections.conv) : '-'}</b></div></div>
+  ${img ? `<h2>최근 6개월 주가 (20·60·120일선${plans.find(([k]) => k === 'trend') ? ', 추세추종 진입·손절·목표' : ''})</h2><img src="${img}">` : ''}
+  ${agentRows ? `<h2>투자 대가 관점 점검 (재무 데이터 기반 규칙 판단)</h2><table><tr><th style="width:14%">관점</th><th class="c" style="width:9%">판단</th><th>근거</th></tr>${agentRows}</table>` : ''}
+  ${planRows ? `<h2>전략별 참고 가격대</h2><table><tr><th>전략</th><th class="c">신호</th><th class="r">진입 참고</th><th class="r">손절 참고</th><th class="r">목표 참고</th><th class="r">손익비</th><th class="c">기간</th></tr>${planRows}</table>` : ''}
+  ${per.length ? `<h2>재무 요약</h2><table><tr><th>기간</th><th class="r">매출성장</th><th class="r">영업이익률</th><th class="r">ROE</th><th class="r">부채(배)</th><th class="r">EPS</th><th class="r">BPS</th></tr>
+    ${per.map(p => `<tr><td>${esc(p.period)}</td><td class="r">${fp(p.rev_growth, 1)}</td><td class="r">${fp(p.op_margin, 1)}</td><td class="r">${fp(p.roe, 1)}</td><td class="r">${fp(p.de)}</td><td class="r">${fp(p.eps)}</td><td class="r">${fp(p.bvps)}</td></tr>`).join('')}</table>
+    <div class="s">출처: ${per[0]?.source === 'DART' ? '금융감독원 DART 사업·분기보고서' : mk === 'KR' ? '네이버 금융 기업실적' : 'Yahoo Finance 재무제표'}${mk === 'KR' ? ' · 부채=부채비율(총부채/자본)' : ' · 부채=D/E'}</div>` : ''}
+  <div class="ft"><b>${esc(PB_CONTACT.org)} ${esc(PB_CONTACT.name)}</b> · T. ${esc(PB_CONTACT.tel)} · ${esc(PB_CONTACT.mail)}<br>
+    본 자료는 공개 데이터와 사전에 정한 계산 규칙으로 산출한 참고 자료로, 매매 권유나 수익 보장이 아닙니다. '투자 대가 관점'은 공개된 투자 원칙을 수치 기준으로 단순화한 것이며 실제 인물의 의견이 아닙니다. 가격대는 과거 변동성 기반 참고값이며 투자 판단과 결과의 책임은 투자자 본인에게 있습니다.</div>
+  </body></html>`);
+  w.document.close();
 }
 
 load();
