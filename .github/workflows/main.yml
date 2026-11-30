@@ -1,0 +1,62 @@
+name: update-dashboard
+
+on:
+  schedule:
+    - cron: "20 22 * * 0-4"   # 평일 07:20 KST
+    - cron: "20 9 * * 1-5"    # 평일 18:20 KST
+  workflow_dispatch: {}
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+concurrency:
+  group: dashboard
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - name: Build data
+        env:
+          ECOS_API_KEY: ${{ secrets.ECOS_API_KEY }}
+          SEC_USER_AGENT: ${{ secrets.SEC_USER_AGENT }}
+          DART_API_KEY: ${{ secrets.DART_API_KEY }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          QD_LLM_MODEL: ${{ vars.QD_LLM_MODEL }}
+          SMTP_USER: ${{ secrets.SMTP_USER }}
+          SMTP_PASS: ${{ secrets.SMTP_PASS }}
+          SMTP_HOST: ${{ vars.SMTP_HOST }}
+          ALERT_TO: ${{ secrets.ALERT_TO }}
+          DASHBOARD_URL: ${{ vars.DASHBOARD_URL }}
+        run: python scripts/build.py
+      - name: Commit state
+        run: |
+          git config user.name "quant-desk-bot"
+          git config user.email "actions@users.noreply.github.com"
+          mkdir -p state
+          git add state/
+          git diff --cached --quiet || git commit -m "state: $(date -u +'%Y-%m-%d %H:%M') UTC"
+          git push || echo "push skipped"
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: docs
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
