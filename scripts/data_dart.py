@@ -167,3 +167,35 @@ def history(stock_code: str, cmap: dict) -> list[dict] | None:
         a0, b0 = periods[i]["revenue"], periods[i + 1]["revenue"]
         periods[i]["rev_growth"] = (a0 / b0 - 1) if a0 and b0 else None
     return periods or None
+
+
+def next_earnings(codes: list[str], cmap: dict) -> dict:
+    """국내 실적 발표 예상일 추정: 최근 '영업(잠정)실적' 공정공시 접수일 + 91일 단위 (30일 캐시).
+    잠정실적을 공시하지 않는 회사는 추정하지 않음."""
+    from datetime import datetime, timedelta
+    path = os.path.join(C.STATE_DIR, "kr_earnings.json")
+    cache = read_json(path, {}) or {}
+    today = now_kst().date()
+    s = session()
+    todo = [c for c in codes if c in cmap and (c not in cache or cache[c].get("ts", "") < (today - timedelta(days=30)).isoformat())][:150]
+    for c in todo:
+        try:
+            j = s.get(f"{API}/list.json", timeout=20, params={
+                "crtfc_key": KEY(), "corp_code": cmap[c], "bgn_de": (today - timedelta(days=400)).strftime("%Y%m%d"),
+                "end_de": today.strftime("%Y%m%d"), "pblntf_ty": "I", "page_count": 100}).json()
+            dates = sorted(x["rcept_dt"] for x in j.get("list", []) if "잠정" in x.get("report_nm", "") and "실적" in x.get("report_nm", ""))
+            cache[c] = {"ts": today.isoformat(), "last": dates[-1] if dates else None}
+        except Exception as e:  # noqa
+            log.warning("DART 실적일 %s: %s", c, e)
+        time.sleep(0.12)
+    write_json(path, cache)
+    out = {}
+    for c in codes:
+        last = (cache.get(c) or {}).get("last")
+        if not last:
+            continue
+        d = datetime.strptime(last, "%Y%m%d").date()
+        while d < today - timedelta(days=1):
+            d += timedelta(days=91)
+        out[c] = d.isoformat()
+    return out

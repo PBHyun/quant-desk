@@ -85,3 +85,9 @@ GURU_13F = {
     "druckenmiller": ("0001536411", "Duquesne Family Office", "스탠리 드러켄밀러"),
     "dalio": ("0001350694", "Bridgewater Associates", "레이 달리오"),
 }
+
+# ---------------- 필터 ----------------
+MIN_TRADING_VALUE = {"KR": 3e9, "US": 2e7}   # 20일 평균 거래대금 하한 (30억원 / 2천만달러)
+SECTOR_CAP = 0.40                            # 모의매매·백테스트·목표비중 계산 시 업종당 최대 비중
+EARNINGS_BLACKOUT = 5                        # 실적 발표 N일 전부터는 '매수' → '관심' 으로 강등
+KR_FLOW_HIST_PAGES = 13                      # 수급 이력 최초 수집 페이지 (1페이지=20거래일, 약 1년)

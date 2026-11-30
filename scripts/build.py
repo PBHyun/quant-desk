@@ -12,6 +12,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import config as C  # noqa: E402
 from indicators import enrich, ret, volume_profile_poc  # noqa: E402
 from strategies import committee, flow, gurus, regime, trend, value  # noqa: E402
+from strategies.portfolio import sector_cap  # noqa: E402
 import tracker  # noqa: E402
 from util import log, now_kst, read_json, safe, write_json  # noqa: E402
 
@@ -85,8 +86,12 @@ def collect():
         us_uni, us_px, us_fund = S.us_bundle()
         fin = {("KR", c): v for c, v in S.fin_hist(kr_uni["code"].tolist(), "KR", kr_px).items()}
         fin.update({("US", c): v for c, v in S.fin_hist(us_uni["code"].tolist(), "US", us_px).items()})
+        secs = ["반도체와반도체장비", "은행", "자동차", "제약", "조선", "전기장비"]
+        kr_sectors = {c: secs[i % len(secs)] for i, c in enumerate(kr_uni["code"])}
+        earnings = {("KR", kr_uni["code"].iloc[0]): (pd.Timestamp.today() + pd.Timedelta(days=2)).strftime("%Y-%m-%d"),
+                    ("US", us_uni["code"].iloc[0]): (pd.Timestamp.today() + pd.Timedelta(days=3)).strftime("%Y-%m-%d")}
         return dict(macro=macro, macro_raw=macro_raw, kr_uni=kr_uni, kr_px=kr_px, kr_fl=kr_fl, us_uni=us_uni, us_px=us_px,
-                    us_fund=us_fund, f13=S.f13(), etf=S.etfs(), fin=fin, mode="DEMO")
+                    us_fund=us_fund, f13=S.f13(), etf=S.etfs(), fin=fin, mode="DEMO", kr_sectors=kr_sectors, earnings=earnings)
 
     import data_13f, data_kr, data_macro, data_us
     macro, macro_raw = data_macro.collect()
@@ -104,8 +109,22 @@ def collect():
     import data_fin
     fin = {("KR", c): v for c, v in data_fin.collect("KR", list(kr_px.keys())).items()}
     fin.update({("US", c): v for c, v in data_fin.collect("US", list(us_px.keys()), us_fund).items()})
+    kr_sectors = safe(data_kr.sectors, {}, "국내 업종")
+    earnings = {}
+    now_ts = now_kst().timestamp()
+    for code, info in (us_fund or {}).items():
+        if code.startswith("_") or not info:
+            continue
+        ts = [x for x in (info.get("earningsTimestampStart"), info.get("earningsTimestamp")) if x and x > now_ts - 86400]
+        if ts:
+            earnings[("US", code)] = pd.Timestamp(min(ts), unit="s").strftime("%Y-%m-%d")
+    if os.environ.get("DART_API_KEY"):
+        import data_dart
+        cmap = safe(data_dart.corp_map, {}, "DART 고유번호")
+        for code, dt in (safe(lambda: data_dart.next_earnings(list(kr_px.keys()), cmap), {}, "국내 실적일") or {}).items():
+            earnings[("KR", code)] = dt
     return dict(macro=macro, macro_raw=macro_raw, kr_uni=kr_uni, kr_px=kr_px, kr_fl=kr_fl, us_uni=us_uni, us_px=us_px,
-                us_fund=us_fund, f13=f13, etf=etf, fin=fin, mode="LIVE")
+                us_fund=us_fund, f13=f13, etf=etf, fin=fin, mode="LIVE", kr_sectors=kr_sectors, earnings=earnings)
 
 
 def build():
@@ -114,6 +133,12 @@ def build():
     if os.path.isdir(C.DATA_DIR):
         shutil.rmtree(C.DATA_DIR)
     os.makedirs(os.path.join(C.DATA_DIR, "charts"), exist_ok=True)
+
+    # ---------- 데이터 품질 점검: 수집률이 낮으면 신호 기록·모의매매를 건너뜀 ----------
+    cov = {"KR": len(d["kr_px"]) / max(len(d["kr_uni"]), 1), "US": len(d["us_px"]) / max(len(d["us_uni"]), 1)}
+    degraded = [mk for mk, v in cov.items() if v < 0.6]
+    if degraded:
+        log.warning("데이터 수집률 부족 %s → 신호 기록·모의매매 생략", {k: f"{v:.0%}" for k, v in cov.items()})
 
     # ---------- 종목 컨텍스트 ----------
     ctxs = []
@@ -126,7 +151,8 @@ def build():
         if fl is not None and len(fl) > 1:
             fr = fl["foreign_ratio"].dropna()
             frc = float(fr.iloc[-1] - fr.iloc[-min(20, len(fr))]) if len(fr) > 1 else 0.0
-        ctxs.append({"code": r["code"], "name": r["name"], "market": "KR", "exchange": r["market"], "sector": "",
+        ctxs.append({"code": r["code"], "name": r["name"], "market": "KR", "exchange": r["market"],
+                     "sector": (d.get("kr_sectors") or {}).get(r["code"], ""),
                      "df": enrich(df), "flows": fl, "foreign_ratio_chg": frc,
                      "fund": {"per": _f(r.get("per")), "pbr": _f(r.get("pbr")), "roe": _f(r.get("roe")), "mcap": _f(r.get("mcap")),
                               "foreign_ratio": _f(r.get("foreign_ratio"))}})
@@ -151,6 +177,11 @@ def build():
         r6 = pd.Series([c["r6m"] for c in sub]).rank(pct=True) * 100
         for c, a, b in zip(sub, r3, r6):
             c["rs_pct"], c["rs6_pct"] = (a if a == a else 50), (b if b == b else 50)
+        # 일자별 상대강도 (신호 검증 엔진과 동일 계산)
+        closes = pd.DataFrame({c["code"]: c["df"]["close"] for c in sub})
+        rsdf = (closes / closes.shift(63) - 1).rank(axis=1, pct=True) * 100
+        for c in sub:
+            c["rs_series"] = rsdf[c["code"]]
     log.info("분석 대상 %d 종목", len(ctxs))
 
     # ---------- 매크로 레짐 ----------
@@ -176,9 +207,32 @@ def build():
 
     # ---------- 전략 ----------
     def base(c):
-        return {"code": c["code"], "name": c["name"], "market": c["market"], "exchange": c["exchange"], "sector": c["sector"],
+        return {"asof": c["df"].index[-1].strftime("%Y-%m-%d"),
+                "code": c["code"], "name": c["name"], "market": c["market"], "exchange": c["exchange"], "sector": c["sector"],
                 "price": c["price"], "chg1d": c["chg1d"], "r3m": c["r3m"], "rs": c.get("rs_pct"),
                 "mcap": c["fund"].get("mcap"), "regime": reg_of[c["market"]]["score"]}
+
+    st_sig = read_json(os.path.join(C.STATE_DIR, "sigtest_result.json"), {}) or {}
+    cuts = st_sig.get("cuts", {}) if os.environ.get("QD_AUTO_CUT", "1") == "1" else {}
+    earn = d.get("earnings", {})
+    today_d = t0.date()
+
+    def post_filter(row, mk):
+        """실적 발표 임박 → 매수를 관심으로, 유동성 부족 → 매수 제외."""
+        e = earn.get((mk, row["code"]))
+        if e:
+            dd = (pd.Timestamp(e).date() - today_d).days
+            row["earnings"] = e
+            if 0 <= dd <= C.EARNINGS_BLACKOUT:
+                row["tags"] = row.get("tags", []) + [f"실적 D-{dd}"]
+                if row["signal"] == "매수":
+                    row["signal"] = "관심"
+        tv = row.get("tv20")
+        if tv is not None and tv < C.MIN_TRADING_VALUE[mk] and row["signal"] == "매수":
+            row["signal"] = "관심"
+            if "유동성 부족" not in row.get("tags", []):
+                row["tags"] = row.get("tags", []) + ["유동성 부족"]
+        return row
 
     out = {"trend": [], "value": [], "flow": []}
     for mk in ("KR", "US"):
@@ -191,15 +245,17 @@ def build():
                      "roe": pct_rank(fdf["roe"], True).fillna(0)}
         for i, c in enumerate(sub):
             b = base(c)
-            t = safe(lambda: trend.score(c), None, f"trend {c['code']}")
+            t = safe(lambda: trend.score(c, cuts.get(f"trend_{mk}")), None, f"trend {c['code']}")
             if t:
-                out["trend"].append({**b, **t})
+                out["trend"].append(post_filter({**b, **t}, mk))
             v = safe(lambda: value.score(c, {k: float(ranks[k].iloc[i]) for k in ranks}), None, f"value {c['code']}")
             if v:
-                out["value"].append({**b, **v})
-            fs = safe(lambda: flow.score_kr(c) if mk == "KR" else flow.score_us(c), None, f"flow {c['code']}")
+                v["tv20"] = float((c["df"]["close"] * c["df"]["volume"]).tail(20).mean())
+                out["value"].append(post_filter({**b, **v}, mk))
+            fs = safe(lambda: flow.score_kr(c, cuts.get(f"flow_{mk}")) if mk == "KR" else flow.score_us(c, cuts.get(f"flow_{mk}")),
+                      None, f"flow {c['code']}")
             if fs:
-                out["flow"].append({**b, **fs})
+                out["flow"].append(post_filter({**b, **fs}, mk))
     for k in out:
         rows = sorted(out[k], key=lambda r: -r["buy"])
         keep = []
@@ -209,14 +265,16 @@ def build():
             top_sell = sorted([r for r in m if r not in top_buy], key=lambda r: -r["sell"])[:40]
             keep += top_buy + top_sell
         out[k] = keep
-    write_json(os.path.join(C.DATA_DIR, "strategies.json"), out)
+    write_json(os.path.join(C.DATA_DIR, "strategies.json"),
+               {**out, "cuts": {f"{k}_{mk}": cuts.get(f"{k}_{mk}") for k in ("trend", "flow") for mk in ("KR", "US")}})
 
     # ---------- AI 직원 위원회 ----------
     com_rows = []
     os.makedirs(os.path.join(C.DATA_DIR, "committee"), exist_ok=True)
     for c in ctxs:
         periods = d["fin"].get((c["market"], c["code"]))
-        agents, snap = committee.evaluate(periods, c["price"], c["market"])
+        agents, snap = committee.evaluate(periods, c["price"], c["market"],
+                                          committee.is_financial(c["name"], c["sector"] if c["market"] == "US" else ""))
         com_rows.append({"code": c["code"], "name": c["name"], "market": c["market"], "exchange": c["exchange"],
                          "sector": c["sector"], "price": c["price"], "chg1d": c["chg1d"], "agents": agents,
                          "pe": snap["pe"] if snap else None, "pb": snap["pb"] if snap else None,
@@ -225,8 +283,11 @@ def build():
     if d["mode"] == "LIVE":
         import llm_committee
         safe(lambda: llm_committee.run(com_rows, {(r["market"], r["code"]): r["_periods"] for r in com_rows}), 0, "LLM 위원회")
+    # 점수표 가중치: 국내는 최근 백테스트(DART 시점 기준) 채점 결과로 직원 가중치를 조정, 미국은 채점 기록이 없어 기본값
+    bt_prev = read_json(os.path.join(C.STATE_DIR, "backtest_result.json"), {}) or {}
+    kr_mult = bt_prev.get("multipliers") if os.environ.get("QD_ADJUST_WEIGHTS", "1") == "1" else None
     for r in com_rows:
-        r["conv"] = committee.convictions(r["agents"])
+        r["conv"] = committee.convictions(r["agents"], kr_mult if r["market"] == "KR" else None)
         sigs = [a["signal"] for a in r["agents"].values() if not a["abstained"]]
         r["n_bull"], r["n_bear"] = sigs.count("bullish"), sigs.count("bearish")
         r["abstained"] = not sigs
@@ -252,16 +313,21 @@ def build():
 
     write_json(os.path.join(C.DATA_DIR, "committee.json"), {
         "agents": committee.AGENTS, "strategies": committee.STRATEGIES, "max_position": committee.MAX_POSITION,
+        "sector_cap": C.SECTOR_CAP,
         "market_card": committee.market_card(raw), "rows": slim,
+        "multipliers": {"KR": kr_mult or {a: 1.0 for a in committee.AGENTS}, "US": {a: 1.0 for a in committee.AGENTS},
+                        "source": bt_prev.get("generated"), "alloc": committee.ALLOC},
         "llm": bool(os.environ.get("ANTHROPIC_API_KEY")) and d["mode"] == "LIVE"})
 
     # ---------- 위원회 모의매매 ----------
-    if d["mode"] == "LIVE" or os.environ.get("QD_PAPER_DEMO"):
+    if (d["mode"] == "LIVE" or os.environ.get("QD_PAPER_DEMO")) and not degraded:
         import paper
         iso = t0.isocalendar()
         bench = {mk: float(raw[k].dropna().iloc[-1]) for mk, k in (("KR", "KOSPI"), ("US", "SPX")) if raw.get(k) is not None}
+        bars_now = {(c["market"], c["code"]): (c["df"].index[-1].strftime("%Y-%m-%d"), float(c["df"]["open"].iloc[-1])) for c in ctxs}
         pp = safe(lambda: paper.run(com_rows, {(c["market"], c["code"]): c["price"] for c in ctxs}, bench,
-                                    t0.strftime("%Y-%m-%d"), f"{iso[0]}-W{iso[1]:02d}"), None, "모의매매")
+                                    t0.strftime("%Y-%m-%d"), f"{iso[0]}-W{iso[1]:02d}", bars_now,
+                                    {(c["market"], c["code"]): c["sector"] for c in ctxs}), None, "모의매매")
         if pp:
             import notify
             new_alerts = pp.pop("alerts", [])
@@ -270,35 +336,56 @@ def build():
             write_json(os.path.join(C.DATA_DIR, "paper.json"), pp)
             write_json(os.path.join(C.DATA_DIR, "alerts.json"), {"recent": recent, "new": len(new_alerts)})
 
-    # ---------- 국내 백테스트 (DART 과거공시, 주 1회) ----------
+    # ---------- 주 1회: 장기 일봉 → 신호 검증(추세·수급) + 국내 위원회 백테스트(DART) ----------
     bt_state = os.path.join(C.STATE_DIR, "backtest_result.json")
-    run_bt = os.environ.get("QD_BACKTEST") == "1" or (
-        d["mode"] == "LIVE" and os.environ.get("DART_API_KEY") and (read_json(bt_state, {}) or {}).get("week") != wk)
-    if run_bt:
+    sg_state = os.path.join(C.STATE_DIR, "sigtest_result.json")
+    weekly_due = os.environ.get("QD_BACKTEST") == "1" or (
+        d["mode"] == "LIVE" and (read_json(sg_state, {}) or {}).get("week") != wk)
+    if weekly_due:
         import backtest
+        import sigtest
         kr_codes = [c["code"] for c in ctxs if c["market"] == "KR"]
+        us_codes = [c["code"] for c in ctxs if c["market"] == "US"]
         if d["mode"] == "LIVE":
             import data_kr
-            hist = backtest.collect_hist(kr_codes)
+            import data_us
             from concurrent.futures import ThreadPoolExecutor
             with ThreadPoolExecutor(6) as ex:
-                long_px = dict(zip(list(hist), ex.map(lambda c: safe(lambda: data_kr._naver_ohlcv(c, 1100), None, f"장기일봉 {c}"), list(hist))))
-            long_px = {c: v for c, v in long_px.items() if v is not None and len(v) > 300}
-            kospi = safe(lambda: data_kr._naver_ohlcv("KOSPI", 1100)["close"], None, "코스피 장기")
+                long_kr = dict(zip(kr_codes, ex.map(lambda c: safe(lambda: data_kr._naver_ohlcv(c, 1450), None, f"장기일봉 {c}"), kr_codes)))
+            long_kr = {c: v for c, v in long_kr.items() if v is not None and len(v) > 300}
+            long_us = data_us.prices(us_codes, "5y")
+            kospi = safe(lambda: data_kr._naver_ohlcv("KOSPI", 1450)["close"], None, "코스피 장기")
             if kospi is None and raw.get("KOSPI") is not None:
                 kospi = raw["KOSPI"]
+            hist = backtest.collect_hist(kr_codes) if os.environ.get("DART_API_KEY") else {}
         else:
             import synthetic as S
             hist = S.dart_hist(kr_codes)
-            long_px, kospi = S.long_prices(hist)
+            long_kr, kospi = S.long_prices(hist)
+            long_us = {c: S.ohlcv(n=1300, start=float(c_df["close"].iloc[-1])) for c, c_df in d["us_px"].items()}
+            for c, v in long_kr.items():
+                v["high"], v["low"] = v[["open", "close"]].max(axis=1) * 1.01, v[["open", "close"]].min(axis=1) * 0.99
+                v["volume"] = 1e6
+        # 신호 검증
+        kr_flows = {c["code"]: c["flows"] for c in ctxs if c["market"] == "KR" and c["flows"] is not None}
+        sg = safe(lambda: sigtest.run(long_kr, long_us, kr_flows), None, "신호 검증")
+        if sg:
+            sg["week"] = wk
+            write_json(sg_state, sg)
+        # 국내 위원회 백테스트 (DART 시점 기준)
         names = {c["code"]: c["name"] for c in ctxs if c["market"] == "KR"}
-        if len(long_px) >= 20 and kospi is not None:
-            res = safe(lambda: backtest.run(names, long_px, hist, kospi), None, "백테스트")
+        sector_of = {c["code"]: c["sector"] for c in ctxs if c["market"] == "KR"}
+        bt_px = {c: v for c, v in long_kr.items() if c in hist}
+        if len(bt_px) >= 20 and kospi is not None:
+            res = safe(lambda: backtest.run(names, bt_px, hist, kospi, sector_of), None, "백테스트")
             if res:
                 res["week"] = wk
                 write_json(bt_state, res)
         else:
-            log.info("백테스트 보류: 과거공시 확보 종목 %d개 (20개 이상 필요)", len(long_px))
+            log.info("위원회 백테스트 보류: 과거공시 확보 종목 %d개 (20개 이상 필요)", len(bt_px))
+    sg = read_json(sg_state)
+    if sg:
+        write_json(os.path.join(C.DATA_DIR, "sigtest.json"), sg)
     bt = read_json(bt_state)
     if bt:
         write_json(os.path.join(C.DATA_DIR, "backtest.json"), bt)
@@ -383,23 +470,41 @@ def build():
     for k in ("trend", "value", "flow"):
         for r in out[k]:
             if r["signal"] == "매수":
-                sigs.append({"strategy": k, "market": r["market"], "code": r["code"], "name": r["name"], "entry": r.get("entry"),
+                sigs.append({"asof": r.get("asof"), "strategy": k, "market": r["market"], "code": r["code"], "name": r["name"], "entry": r.get("entry"),
                              "stop": r.get("stop"), "target": r.get("target"), "entry_type": r.get("entry_type"), "buy": r["buy"]})
     for r in screens["oneil"]:
         if r["score"] >= 85:
             sigs.append({"strategy": "oneil", "market": r["market"], "code": r["code"], "name": r["name"], "entry": r.get("entry"),
                          "stop": r.get("stop"), "target": r.get("target"), "entry_type": r.get("entry_type"), "buy": r["score"]})
     px = {(c["market"], c["code"]): c["df"] for c in ctxs}
+    sigs = [s for s in sigs if s["market"] not in degraded]
     track = tracker.update(sigs if d["mode"] == "LIVE" or os.environ.get("QD_TRACK_DEMO") else [], px, t0.strftime("%Y-%m-%d"))
     write_json(os.path.join(C.DATA_DIR, "tracker.json"), track)
 
     meta = {"updated_at": now_kst().strftime("%Y-%m-%d %H:%M"), "started_at": t0.strftime("%Y-%m-%d %H:%M"), "mode": d["mode"],
             "counts": {"KR": sum(c["market"] == "KR" for c in ctxs), "US": sum(c["market"] == "US" for c in ctxs),
                        "charts": n, **{k: len(v) for k, v in out.items()}},
-            "warnings": WARN.msgs[:40], "n_warnings": len(WARN.msgs)}
+            "warnings": WARN.msgs[:40], "n_warnings": len(WARN.msgs), "coverage": cov, "degraded": degraded}
     write_json(os.path.join(C.DATA_DIR, "meta.json"), meta)
     log.info("빌드 완료: %s", meta["counts"])
 
 
 if __name__ == "__main__":
-    build()
+    # 어떤 오류가 나도 state/last_run.json 에 기록하고 정상 종료 → 다음 단계(state 커밋·페이지 게시)가 계속 진행되어
+    # 저장소만 보고도 원인을 진단할 수 있게 함
+    import time
+    import traceback
+    t_start = time.time()
+    status = {"started": now_kst().strftime("%Y-%m-%d %H:%M:%S"), "mode": "DEMO" if C.OFFLINE else "LIVE"}
+    try:
+        build()
+        status.update(ok=True)
+    except BaseException as e:  # noqa
+        status.update(ok=False, error=f"{type(e).__name__}: {e}", traceback=traceback.format_exc()[-6000:])
+        log.error("빌드 실패: %s", status["error"])
+        if not os.path.exists(os.path.join(C.DATA_DIR, "meta.json")):
+            write_json(os.path.join(C.DATA_DIR, "meta.json"), {"updated_at": now_kst().strftime("%Y-%m-%d %H:%M"), "mode": "ERROR",
+                                                              "warnings": [status["error"]], "n_warnings": 1, "counts": {}})
+    status.update(finished=now_kst().strftime("%Y-%m-%d %H:%M:%S"), seconds=round(time.time() - t_start),
+                  warnings=WARN.msgs[:80], n_warnings=len(WARN.msgs))
+    write_json(os.path.join(C.STATE_DIR, "last_run.json"), status)

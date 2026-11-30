@@ -60,7 +60,7 @@ def _cagr(new, old, n):
     return (new / old) ** (1 / n) - 1
 
 
-def snapshot(periods: list[dict], price: float, market: str) -> dict:
+def snapshot(periods: list[dict], price: float, market: str, is_fin: bool = False) -> dict:
     p = periods
     eps, bvps, roe, opm = _vals(p, "eps"), _vals(p, "bvps"), _vals(p, "roe"), _vals(p, "op_margin")
     de, rg, fcf, gm = _vals(p, "de"), _vals(p, "rev_growth"), _vals(p, "fcfps"), _vals(p, "gross_margin")
@@ -93,6 +93,9 @@ def snapshot(periods: list[dict], price: float, market: str) -> dict:
         "cr_ok": 1.5 if market == "US" or p[0].get("source") == "DART" else 1.0,
         "source": p[0].get("source", "Yahoo" if market == "US" else "네이버"),
     }
+    if is_fin:  # 은행·보험·증권은 부채가 영업자산 → 부채·유동성 기준 제외
+        s.update(de0=None, de_trend=None, cr0=None)
+    s["is_fin"] = is_fin
     swings = [abs(eps[i] / eps[i + 1] - 1) for i in range(len(eps) - 1)
               if eps[i] is not None and eps[i + 1] and eps[i + 1] > 0]
     s["eps_max_swing"] = max(swings) if swings else None
@@ -136,7 +139,7 @@ def buffett(s):
           _chk("영업이익률 유지/개선", s["opm_trend"] is not None and s["opm_trend"] >= -0.02, pct(s["opm_trend"], 1) + "p"),
           _chk("BPS 연 7%+ 복리", s["bvps_cagr"] is not None and s["bvps_cagr"] >= 0.07, pct(s["bvps_cagr"], 1)),
           _chk("잉여현금흐름 꾸준히 +", s["fcf_all_pos"], "-" if s["fcf_all_pos"] is None else ("전 기간 +" if s["fcf_all_pos"] else "적자 기간 있음")),
-          _chk("부채 적정", s["de0"] is not None and s["de0"] <= s["lev_ok"], f"{s['de0']:.2f}배" if s["de0"] is not None else "-"),
+          _chk("부채 적정", None if s["de0"] is None else s["de0"] <= s["lev_ok"], f"{s['de0']:.2f}배" if s["de0"] is not None else "-"),
           _chk("유동성 양호", s["cr0"] is not None and s["cr0"] >= s["cr_ok"], f"{s['cr0']:.2f}" if s["cr0"] is not None else "-"),
           _chk("이익 꾸준(전 기간 흑자)", s["eps_all_pos"], "흑자" if s["eps_all_pos"] else "적자 기간 있음")]
     av = [c for c in ck if c["ok"] is not None]
@@ -205,13 +208,13 @@ def graham(s):
     b0 = s["price"] / pb if pb else None
     gn = math.sqrt(22.5 * e0 * b0) if e0 and b0 and e0 > 0 and b0 > 0 else None
     mos = gn / s["price"] - 1 if gn else None
-    strong_bs = (s["cr0"] is None or s["cr0"] >= s["cr_ok"]) and (s["de0"] is not None and s["de0"] <= s["lev_ok"])
+    strong_bs = (s["cr0"] is None or s["cr0"] >= s["cr_ok"]) and ((s["de0"] is not None and s["de0"] <= s["lev_ok"]) or s["is_fin"])
     stable = s["eps_all_pos"] and (s["eps_max_swing"] is None or s["eps_max_swing"] <= 0.5)
     ck = [_chk("PER ≤15", pe is not None and pe <= 15, f"{pe:.1f}" if pe else "적자"),
           _chk("PBR ≤1.5", pb is not None and pb <= 1.5, f"{pb:.2f}" if pb else "-"),
           _chk("PER×PBR ≤22.5", pe is not None and pb is not None and pe * pb <= 22.5, f"{pe * pb:.1f}" if pe and pb else "-"),
           _chk("유동비율 충분", None if s["cr0"] is None else s["cr0"] >= s["cr_ok"], f"{s['cr0']:.2f}" if s["cr0"] is not None else "-"),
-          _chk("부채 적정", s["de0"] is not None and s["de0"] <= s["lev_ok"], f"{s['de0']:.2f}배" if s["de0"] is not None else "-"),
+          _chk("부채 적정", None if s["de0"] is None else s["de0"] <= s["lev_ok"], f"{s['de0']:.2f}배" if s["de0"] is not None else "-"),
           _chk("전 기간 흑자·급변 없음", stable, f"최대 변동 {pct(s['eps_max_swing'])}" if s["eps_max_swing"] is not None else "-")]
     reasons = [f"그레이엄 넘버 {P(s, gn)} vs 주가 {P(s, s['price'])} → 안전마진 {pct(mos)}" if gn else "적자 또는 자본잠식 — 그레이엄 넘버 산출 불가",
                "재무: " + ("견실" if strong_bs else "약함") + " / 이익: " + ("안정" if stable else "불안정")]
@@ -246,19 +249,19 @@ def lynch(s):
     at_peg = lambda k: k * g * 100 * e0 if (g and g > 0 and e0) else None
     story = (s["rg0"] or 0) > 0 and (s["eps_yoy"] or 0) > 0 and (s["opm_trend"] is None or s["opm_trend"] >= -0.01)
     decel = s["eps_yoy"] is not None and s["eps_yoy_prev"] is not None and s["eps_yoy"] < s["eps_yoy_prev"] - 0.1
-    bs_ok = s["de0"] is not None and s["de0"] <= s["lev_ok"]
+    bs_ok = (s["de0"] is not None and s["de0"] <= s["lev_ok"]) or s["is_fin"]
     ck = [_chk("PEG ≤1", peg is not None and peg <= 1, f"{peg:.2f}" if peg else "-"),
           _chk("이익성장 확인(≥10%)", g is not None and g >= 0.1, pct(g)),
           _chk("매출→이익 스토리 일관(마진 유지)", story, f"매출 {pct(s['rg0'])}, EPS {pct(s['eps_yoy'])}, 마진 {pct(s['opm_trend'], 1)}p"),
           _chk("성장 감속 아님", not decel, f"EPS {pct(s['eps_yoy_prev'])}→{pct(s['eps_yoy'])}"),
-          _chk("부채 적음", bs_ok, f"{s['de0']:.2f}배" if s["de0"] is not None else "-")]
+          _chk("부채 적음", None if s["is_fin"] else bs_ok, f"{s['de0']:.2f}배" if s["de0"] is not None else "-")]
     reasons = [f"분류: {cat} (EPS 연 {pct(g)})", f"PEG {peg:.2f}" if peg else "PEG 산출 불가 (적자 또는 역성장)"]
     flips = []
     if (peg and peg > 2 and decel) or (cat == "역성장" and pe and pe > 20):
         sig, conf = "bearish", 65 + (10 if decel else 0)
         reasons.append("식어가는 숫자에 비싼 이야기 값 — 돈을 잃는 전형")
         if g and g > 0: flips.append(f"PEG 1.5 이하 = 주가 {P(s, at_peg(1.5))} 이하면 중립")
-    elif peg and peg <= 1 and g >= 0.1 and story and s["de0"] is not None and s["de0"] <= s["lev_bad"]:
+    elif peg and peg <= 1 and g >= 0.1 and story and (s["de0"] is None or s["de0"] <= s["lev_bad"]):
         sig, conf = "bullish", 70 + 20 * (1 - peg) + (5 if bs_ok else 0)
         flips.append(f"PEG 1 초과 = 주가 {P(s, at_peg(1))} 이상이거나 EPS 성장 10% 하회 시 중립")
     elif peg and peg <= 1.3 and story:
@@ -311,29 +314,76 @@ def druckenmiller(s):
 FUNCS = {"buffett": buffett, "munger": munger, "graham": graham, "lynch": lynch, "druckenmiller": druckenmiller}
 
 
-def evaluate(periods: list[dict] | None, price: float, market: str) -> tuple[dict, dict | None]:
+FIN_WORDS = ("금융", "은행", "증권", "보험", "화재", "생명", "캐피탈", "카드", "투자", "지주", "Bank", "Financial", "Insurance")
+
+
+def is_financial(name: str = "", sector: str = "") -> bool:
+    if sector:
+        return sector in ("Financials", "Financial Services")
+    return any(w in (name or "") for w in FIN_WORDS[:9])
+
+
+def evaluate(periods: list[dict] | None, price: float, market: str, is_fin: bool = False) -> tuple[dict, dict | None]:
     if not periods or len(periods) < MIN_PERIODS:
         reason = f"자료 부족 ({len(periods or [])}개 기간 < {MIN_PERIODS})"
         return {a: {"signal": "neutral", "label": "기권", "confidence": 0, "value": 0.0, "reasons": [reason],
                     "flips": ["재무 기간이 4개 이상 쌓이면 판단"], "checks": [], "abstained": True} for a in AGENTS}, None
-    s = snapshot(periods, price, market)
+    s = snapshot(periods, price, market, is_fin)
     out = {}
     for a, fn in FUNCS.items():
         try:
             out[a] = fn(s)
+            if is_fin:
+                out[a]["reasons"].append("금융업: 부채·유동성 기준은 적용하지 않음")
         except Exception as e:  # 개별 직원 오류는 기권 처리
             out[a] = {"signal": "neutral", "label": "기권", "confidence": 0, "value": 0.0, "reasons": [f"계산 오류: {e}"],
                       "flips": [], "checks": [], "abstained": True}
     return out, s
 
 
-def convictions(agents: dict) -> dict:
+# 점수표 기반 가중치 (원 저장소 AllocationPolicy): weight = 기본 × clip(1 + slope × t, floor, cap)
+ALLOC = {"min_evidence": 20, "slope": 0.25, "floor": 0.25, "cap": 2.0}
+
+
+def multiplier(t_stat, n_dates) -> float:
+    if t_stat is None or n_dates < ALLOC["min_evidence"]:
+        return 1.0
+    return float(min(ALLOC["cap"], max(ALLOC["floor"], 1 + ALLOC["slope"] * t_stat)))
+
+
+def spearman(x, y):
+    x, y = np.asarray(x, float), np.asarray(y, float)
+    if len(x) < 3 or x.std() == 0 or y.std() == 0:
+        return None
+    rx = _avg_rank(x); ry = _avg_rank(y)
+    dx, dy = rx - rx.mean(), ry - ry.mean()
+    den = math.sqrt(float((dx * dx).sum()) * float((dy * dy).sum()))
+    return float((dx * dy).sum() / den) if den else None
+
+
+def _avg_rank(v):
+    _, inv, cnt = np.unique(v, return_inverse=True, return_counts=True)
+    last = np.cumsum(cnt)
+    return (last - (cnt - 1) / 2)[inv]
+
+
+def ic_stats(ics: list) -> tuple:
+    """날짜별 IC 목록 → (평균, t값, 날짜 수)."""
+    ics = [x for x in ics if x is not None]
+    if len(ics) < 2:
+        return (float(np.mean(ics)) if ics else None), None, len(ics)
+    m, s = float(np.mean(ics)), float(np.std(ics, ddof=1))
+    return m, (m / s * math.sqrt(len(ics)) if s else None), len(ics)
+
+
+def convictions(agents: dict, mult: dict | None = None) -> dict:
     """저장소 blend_signals 와 같은 규칙으로 종목별 확신(conviction)과 사이징 점수 계산.
     기권 제외, 중립은 투표, 롱 온리 직원의 '팔자'는 보유 비중은 낮추지만 숏 근거는 되지 않는다."""
     res = {}
     for k, st in STRATEGIES.items():
         ws = ss = wt = 0.0
         for a, w in st["weights"].items():
+            w = w * (mult or {}).get(a, 1.0)
             sig = agents.get(a)
             if not sig or sig["abstained"]:
                 continue

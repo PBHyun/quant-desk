@@ -8,7 +8,7 @@ import ssl
 from email.mime.text import MIMEText
 
 import config as C
-from util import log
+from util import log, now_kst
 
 LOG = os.path.join(C.STATE_DIR, "alerts.jsonl")
 
@@ -17,6 +17,7 @@ def record(alerts: list[dict]) -> list[dict]:
     if alerts:
         with open(LOG, "a", encoding="utf-8") as f:
             for a in alerts:
+                a.setdefault("at", now_kst().isoformat(timespec="minutes"))
                 f.write(json.dumps(a, ensure_ascii=False) + "\n")
     recent = []
     if os.path.exists(LOG):

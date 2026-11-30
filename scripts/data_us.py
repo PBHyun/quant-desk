@@ -53,12 +53,12 @@ def universe() -> pd.DataFrame:
     return uni
 
 
-def prices(tickers: list[str]) -> dict[str, pd.DataFrame]:
+def prices(tickers: list[str], period: str = "2y") -> dict[str, pd.DataFrame]:
     import yfinance as yf
     out = {}
     for i in range(0, len(tickers), 100):
         chunk = tickers[i:i + 100]
-        df = safe(lambda: yf.download(chunk, period="2y", interval="1d", auto_adjust=True,
+        df = safe(lambda: yf.download(chunk, period=period, interval="1d", auto_adjust=True,
                                       group_by="ticker", threads=True, progress=False), None, "yahoo 일봉")
         if df is None:
             continue
@@ -80,7 +80,8 @@ FUND_FIELDS = ["trailingPE", "forwardPE", "priceToBook", "returnOnEquity", "retu
                "debtToEquity", "freeCashflow", "marketCap", "dividendYield", "pegRatio", "trailingPegRatio",
                "heldPercentInstitutions", "targetMeanPrice", "recommendationMean", "numberOfAnalystOpinions",
                "bookValue", "trailingEps", "forwardEps", "sector", "industry", "shortName", "currentRatio",
-               "enterpriseToEbitda", "beta", "sharesOutstanding", "totalRevenue", "dividendRate"]
+               "enterpriseToEbitda", "beta", "sharesOutstanding", "totalRevenue", "dividendRate",
+               "earningsTimestamp", "earningsTimestampStart", "earningsTimestampEnd"]
 
 
 def _info(t: str) -> dict:

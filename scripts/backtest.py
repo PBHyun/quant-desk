@@ -1,6 +1,7 @@
 """국내 AI 위원회 백테스트 — DART 과거 공시를 '접수일 기준'으로만 사용 (Point-in-Time).
 각 리밸런싱 날짜 t 에, 그날까지 접수된 사업보고서·분기보고서만으로 재무 스냅샷을 만들고
 5인 판단 → 전략 블렌드 → 모의매매와 같은 규칙(주간·25%·−10% 절반·−20% 정지·비용)으로 운용.
+주문은 t 종가로 결정하고 t+1 시가에 체결(같은 종가에 사는 착시 제거).
 
 한계(화면에도 표시):
 - 유니버스는 '현재' 시총 상위 종목 → 생존자 편향(상장폐지·탈락 종목 누락)으로 성과가 좋게 나올 수 있음
@@ -17,10 +18,11 @@ import config as C
 import data_dart as DD
 from paper import BASKET, COMMISSION, HALVE_DD, MIN_TRADE, SELL_TAX, SPREAD, blend, _basket
 from strategies import committee
+from strategies.portfolio import sector_cap
 from util import log, now_kst, read_json, safe, write_json
 
 HIST_DIR = os.path.join(C.STATE_DIR, "dart_hist")
-YEARS_BACK = int(os.environ.get("QD_BT_YEARS", 3))
+YEARS_BACK = int(os.environ.get("QD_BT_YEARS", 5))
 FETCH_PER_RUN = int(os.environ.get("QD_BT_FETCH", 80))
 CAPITAL = 100_000_000
 STOP_DD = 0.20
@@ -129,17 +131,22 @@ def _stats(nav: pd.Series, bench: pd.Series) -> dict:
             "bench_mdd": float((b / b.cummax() - 1).min()) if b.notna().all() else None}
 
 
-def run(names: dict, prices: dict[str, pd.DataFrame], hist: dict[str, dict], bench: pd.Series) -> dict:
+def run(names: dict, prices: dict[str, pd.DataFrame], hist: dict[str, dict], bench: pd.Series, sector_of: dict | None = None) -> dict:
     close = pd.DataFrame({c: df["close"] for c, df in prices.items() if c in hist}).sort_index()
+    opn = pd.DataFrame({c: (df["open"] if "open" in df else df["close"]) for c, df in prices.items() if c in hist}).sort_index()
     end = close.index[-1]
     start = end - pd.Timedelta(days=int(365.25 * YEARS_BACK))
     close = close[close.index >= start - pd.Timedelta(days=10)]
+    opn = opn.reindex(close.index).fillna(close)
     days = close.index[close.index >= start]
     iso = days.isocalendar()
     weeks = pd.Series(days, index=days).groupby([iso.year.values, iso.week.values]).first().tolist()
     rebal = set(weeks)
+    pos_of = {d: i for i, d in enumerate(close.index)}
+    bclose = bench.reindex(close.index).ffill()
 
-    # 리밸런싱일별 위원회 판단 (모든 전략이 공유)
+    fin_of = {c: committee.is_financial(names.get(c, "")) for c in close.columns}
+    # 1) 리밸런싱일별 5인 판단 (공시 접수일 기준)
     t0 = time.time()
     votes = {}
     for d in weeks:
@@ -149,42 +156,70 @@ def run(names: dict, prices: dict[str, pd.DataFrame], hist: dict[str, dict], ben
             p = close.at[d, c]
             if not p or p != p:
                 continue
-            per = pit_periods(hist[c], ds)
-            agents, _ = committee.evaluate(per, float(p), "KR")
-            if all(a["abstained"] for a in agents.values()):
-                continue
-            rows.append({"code": c, "name": names.get(c, c), "market": "KR", "agents": agents, "conv": committee.convictions(agents),
-                         "abstained": False})
+            agents, _ = committee.evaluate(pit_periods(hist[c], ds), float(p), "KR", fin_of[c])
+            if not all(a["abstained"] for a in agents.values()):
+                rows.append({"code": c, "name": names.get(c, c), "market": "KR", "agents": agents, "abstained": False})
         votes[d] = rows
     log.info("백테스트 판단 계산: %d주 × 최대 %d종목 (%.1fs)", len(weeks), close.shape[1], time.time() - t0)
 
-    out = {}
-    for key in committee.STRATEGIES:
+    # 2) 직원별 채점: 월 1회 표본, 보유기간 후 수익으로 날짜별 순위상관(IC) + 사자/팔자 초과수익
+    ic_hist = {a: [] for a in committee.AGENTS}          # (채점 완료 인덱스, IC)
+    bb = {a: {"bull": [], "bear": []} for a in committee.AGENTS}
+    for d in weeks[::4]:
+        i0 = pos_of[d]
+        for a in committee.AGENTS:
+            i1 = i0 + HORIZON[a]
+            if i1 >= len(close.index):
+                continue
+            vals, fwd = [], []
+            for r in votes.get(d, []):
+                sig = r["agents"][a]
+                if sig["abstained"]:
+                    continue
+                j = close.columns.get_loc(r["code"])
+                p0, p1 = close.iat[i0, j], close.iat[i1, j]
+                if not (p0 and p1) or p0 != p0 or p1 != p1:
+                    continue
+                ret = p1 / p0 - 1
+                vals.append(sig["value"]); fwd.append(ret)
+                ex = ret - (bclose.iat[i1] / bclose.iat[i0] - 1)
+                if sig["signal"] == "bullish":
+                    bb[a]["bull"].append(ex)
+                elif sig["signal"] == "bearish":
+                    bb[a]["bear"].append(ex)
+            ic = committee.spearman(vals, fwd)
+            if ic is not None:
+                ic_hist[a].append((i1, ic))
+
+    def mult_at(i):
+        """시점 i 에 이미 채점이 끝난 판단만으로 계산한 가중치 배수 (미래 정보 차단)."""
+        out = {}
+        for a in committee.AGENTS:
+            _, tstat, n = committee.ic_stats([ic for e, ic in ic_hist[a] if e <= i])
+            out[a] = committee.multiplier(tstat, n)
+        return out
+
+    mult_by_week = {d: mult_at(pos_of[d]) for d in weeks}
+
+    # 3) 전략 시뮬레이션: 기본 가중치 vs 점수표 가중치
+    def simulate(key, adjusted):
         cash, pos, peak, status = float(CAPITAL), {}, float(CAPITAL), "정상"
         nav_hist, turnover, stop_day, trades = [], 0.0, None, 0
+        pending = None
         for d in days:
-            px = close.loc[d]
-            nav = cash + sum(sh * (px[c] if px[c] == px[c] else 0) for c, sh in pos.items())
-            peak = max(peak, nav)
-            dd = nav / peak - 1
-            targets = None
-            if status != "정지" and dd <= -STOP_DD:
-                status, stop_day, targets = "정지", d.strftime("%Y-%m-%d"), {}
-            elif status != "정지" and d in rebal:
-                rows = votes.get(d, [])
-                targets = {t: w for t, w in blend(_basket(rows, key), key).items() if w > 0}
-                scale = 0.5 if dd <= -HALVE_DD else 1.0
-                status = "절반 운용" if scale < 1 else "정상"
-                targets = {t: w * scale for t, w in targets.items()}
-            if targets is not None:
+            px, po = close.loc[d], opn.loc[d]
+            # 전날 종가로 결정한 주문을 오늘 시가로 체결
+            if pending is not None:
+                targets, pending = pending, None
+                nav_o = cash + sum(sh * (po[c] if po[c] == po[c] else px[c]) for c, sh in pos.items())
                 orders = []
                 for t in set(targets) | set(pos):
-                    p = px.get(t)
+                    p = po.get(t)
                     if not p or p != p:
                         continue
-                    want = math.floor(targets.get(t, 0) * nav / p)
+                    want = math.floor(targets.get(t, 0) * nav_o / p)
                     diff = want - pos.get(t, 0)
-                    if diff == 0 or (want > pos.get(t, 0) and diff * p < MIN_TRADE * nav):
+                    if diff == 0 or (want > pos.get(t, 0) and diff * p < MIN_TRADE * nav_o):
                         continue
                     orders.append((t, diff, p))
                 orders.sort(key=lambda o: o[1] > 0)
@@ -196,64 +231,61 @@ def run(names: dict, prices: dict[str, pd.DataFrame], hist: dict[str, dict], ben
                     pos[t] = pos.get(t, 0) + q
                     if pos[t] == 0:
                         pos.pop(t)
-                    turnover += abs(gross) / nav if nav else 0
+                    turnover += abs(gross) / nav_o if nav_o else 0
                     trades += 1
-                nav = cash + sum(sh * (px[c] if px[c] == px[c] else 0) for c, sh in pos.items())
+            nav = cash + sum(sh * (px[c] if px[c] == px[c] else 0) for c, sh in pos.items())
+            peak = max(peak, nav)
+            dd = nav / peak - 1
+            if status != "정지" and dd <= -STOP_DD:
+                status, stop_day, pending = "정지", d.strftime("%Y-%m-%d"), {}
+            elif status != "정지" and d in rebal:
+                m = mult_by_week[d] if adjusted else None
+                rows = [{**r, "conv": committee.convictions(r["agents"], m)} for r in votes.get(d, [])]
+                targets = {t: w for t, w in blend(_basket(rows, key), key).items() if w > 0}
+                targets, _ = sector_cap(targets, sector_of or {})
+                scale = 0.5 if dd <= -HALVE_DD else 1.0
+                status = "절반 운용" if scale < 1 else "정상"
+                pending = {t: w * scale for t, w in targets.items()}
             nav_hist.append((d, nav))
         nav_s = pd.Series(dict(nav_hist))
         b = bench.reindex(nav_s.index).ffill().bfill()
         b = b / b.iloc[0] * CAPITAL
         st = _stats(nav_s, b)
-        st.update(turnover=turnover / max(YEARS_BACK, 1), trades=trades, stopped_on=stop_day, n_rebal=len(weeks))
+        st.update(turnover=float(turnover / max(YEARS_BACK, 1)), trades=trades, stopped_on=stop_day, n_rebal=len(weeks))
+        return nav_s, b, st, pos
+
+    out = {}
+    for key in committee.STRATEGIES:
+        nav_s, b, st, pos = simulate(key, True)
+        nav_b, _, st_b, _ = simulate(key, False)
         yearly = []
         for yv, g in nav_s.groupby(nav_s.index.year):
+            gb = nav_b.reindex(g.index)
             bg = b.reindex(g.index)
-            prev_n = nav_s[nav_s.index < g.index[0]]
-            prev_b = b[b.index < g.index[0]]
-            n0 = prev_n.iloc[-1] if len(prev_n) else g.iloc[0]
-            b0 = prev_b.iloc[-1] if len(prev_b) else bg.iloc[0]
-            yearly.append({"year": int(yv), "ret": float(g.iloc[-1] / n0 - 1), "bench": float(bg.iloc[-1] / b0 - 1)})
-        wk = nav_s.resample("W-FRI").last().dropna()
+            pick = lambda s, first: s[s.index < g.index[0]].iloc[-1] if (s.index < g.index[0]).any() else first
+            yearly.append({"year": int(yv), "ret": float(g.iloc[-1] / pick(nav_s, g.iloc[0]) - 1),
+                           "ret_base": float(gb.iloc[-1] / pick(nav_b, gb.iloc[0]) - 1),
+                           "bench": float(bg.iloc[-1] / pick(b, bg.iloc[0]) - 1)})
+        wk = lambda s: [[i.strftime("%Y-%m-%d"), round(v)] for i, v in s.resample("W-FRI").last().dropna().items()]
         last_px = close.iloc[-1]
         hold = sorted([{"code": c, "name": names.get(c, c), "weight": sh * last_px[c] / nav_s.iloc[-1]} for c, sh in pos.items()],
                       key=lambda x: -x["weight"])
-        out[key] = {"name": committee.STRATEGIES[key]["name"], "stats": st, "yearly": yearly, "holdings": hold,
-                    "nav": [[i.strftime("%Y-%m-%d"), round(v)] for i, v in wk.items()],
-                    "bench": [[i.strftime("%Y-%m-%d"), round(v)] for i, v in b.resample("W-FRI").last().dropna().items()]}
+        out[key] = {"name": committee.STRATEGIES[key]["name"], "stats": st, "stats_base": st_b, "yearly": yearly,
+                    "holdings": hold, "nav": wk(nav_s), "nav_base": wk(nav_b), "bench": wk(b)}
 
-    # 직원별 성적표: 판단 시점 대비 보유기간(1년, 드러켄밀러 6개월) 초과수익
-    pos_of = {d: i for i, d in enumerate(close.index)}
-    bclose = bench.reindex(close.index).ffill()
-    score = {a: {"bull": [], "bear": [], "pairs": []} for a in committee.AGENTS}
-    for d in weeks[::4]:  # 월 1회 표본 (중복 구간 축소)
-        i0 = pos_of[d]
-        for r in votes.get(d, []):
-            for a, sig in r["agents"].items():
-                if sig["abstained"]:
-                    continue
-                i1 = i0 + HORIZON[a]
-                if i1 >= len(close.index):
-                    continue
-                p0, p1 = close.iat[i0, close.columns.get_loc(r["code"])], close.iat[i1, close.columns.get_loc(r["code"])]
-                if not (p0 and p1) or p0 != p0 or p1 != p1:
-                    continue
-                ex = (p1 / p0 - 1) - (bclose.iat[i1] / bclose.iat[i0] - 1)
-                score[a]["pairs"].append((sig["value"], ex))
-                if sig["signal"] == "bullish":
-                    score[a]["bull"].append(ex)
-                elif sig["signal"] == "bearish":
-                    score[a]["bear"].append(ex)
     card = {}
-    for a, s in score.items():
-        pr = np.array(s["pairs"]) if s["pairs"] else np.zeros((0, 2))
-        ic = float(np.corrcoef(pr[:, 0], pr[:, 1])[0, 1]) if len(pr) > 30 and pr[:, 0].std() > 0 else None
-        card[a] = {"name": committee.AGENTS[a]["name"], "horizon": HORIZON[a], "n": len(pr), "ic": ic,
-                   "bull_n": len(s["bull"]), "bull_avg": float(np.mean(s["bull"])) if s["bull"] else None,
-                   "bull_hit": float(np.mean(np.array(s["bull"]) > 0)) if s["bull"] else None,
-                   "bear_n": len(s["bear"]), "bear_avg": float(np.mean(s["bear"])) if s["bear"] else None,
-                   "bear_hit": float(np.mean(np.array(s["bear"]) < 0)) if s["bear"] else None}
+    final_mult = mult_at(len(close.index) - 1)
+    for a in committee.AGENTS:
+        ic_mean, tstat, n = committee.ic_stats([ic for _, ic in ic_hist[a]])
+        bu, be = bb[a]["bull"], bb[a]["bear"]
+        card[a] = {"name": committee.AGENTS[a]["name"], "horizon": HORIZON[a], "n_dates": n, "ic": ic_mean, "ic_t": tstat,
+                   "mult": final_mult[a],
+                   "bull_n": len(bu), "bull_avg": float(np.mean(bu)) if bu else None, "bull_hit": float(np.mean(np.array(bu) > 0)) if bu else None,
+                   "bear_n": len(be), "bear_avg": float(np.mean(be)) if be else None, "bear_hit": float(np.mean(np.array(be) < 0)) if be else None}
+    mult_path = [{"date": d.strftime("%Y-%m-%d"), **mult_by_week[d]} for d in weeks[::13]]
     return {"start": days[0].strftime("%Y-%m-%d"), "end": end.strftime("%Y-%m-%d"), "years": YEARS_BACK,
-            "universe_n": int(close.shape[1]), "strategies": out, "scorecard": card,
-            "rules": {"basket": BASKET, "max_position": committee.MAX_POSITION, "halve_dd": HALVE_DD, "stop_dd": STOP_DD,
+            "universe_n": int(close.shape[1]), "strategies": out, "scorecard": card, "multipliers": final_mult,
+            "mult_path": mult_path, "alloc": committee.ALLOC,
+            "rules": {"sector_cap": C.SECTOR_CAP, "basket": BASKET, "max_position": committee.MAX_POSITION, "halve_dd": HALVE_DD, "stop_dd": STOP_DD,
                       "spread_bps": SPREAD * 1e4, "commission": COMMISSION["KR"], "sell_tax": SELL_TAX["KR"]},
             "generated": now_kst().strftime("%Y-%m-%d %H:%M")}

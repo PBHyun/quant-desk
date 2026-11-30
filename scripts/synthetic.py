@@ -157,7 +157,7 @@ def fin_hist(codes, market, prices=None):
     return out
 
 
-def dart_hist(codes, years=8):
+def dart_hist(codes, years=10):
     """합성 DART 과거공시 (접수일 포함). 실제 공시가 아닙니다."""
     today = pd.Timestamp.today().strftime("%Y%m%d")
     y = pd.Timestamp.today().year
@@ -190,13 +190,14 @@ def dart_hist(codes, years=8):
     return out
 
 
-def long_prices(hist, n=1000):
+def long_prices(hist, n=1400):
     idx = pd.bdate_range(end=pd.Timestamp.today().normalize(), periods=n)
     out = {}
     for i, (c, h) in enumerate(hist.items()):
         eps = list(h["reports"].values())[-1]["cols"]["thstrm_amount"]["eps"]
         r = np.random.default_rng(100 + i)
         path = np.exp(np.cumsum(r.normal(0.0003, 0.02, n)))
-        out[c] = pd.DataFrame({"close": eps * 4 * r.uniform(5, 30) * path / path[-1]}, index=idx)
+        cl = eps * 4 * r.uniform(5, 30) * path / path[-1]
+        out[c] = pd.DataFrame({"close": cl, "open": cl * np.exp(r.normal(0, 0.006, n))}, index=idx)
     bench = pd.Series(2500 * np.exp(np.cumsum(rng.normal(0.0002, 0.01, n))), index=idx)
     return out, bench
