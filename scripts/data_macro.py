@@ -137,7 +137,11 @@ def _nfci() -> pd.Series:
 def _ecos(key: str, stat: str, cycle: str, item: str, start: str, end: str) -> pd.Series:
     s = session()
     url = f"https://ecos.bok.or.kr/api/StatisticSearch/{key}/json/kr/1/2000/{stat}/{cycle}/{start}/{end}/{item}"
-    rows = s.get(url, timeout=30).json()["StatisticSearch"]["row"]
+    j = s.get(url, timeout=30).json()
+    if "StatisticSearch" not in j:   # 키 오류·항목 코드 오류는 RESULT 로 옴
+        res = j.get("RESULT") or {}
+        raise RuntimeError(f"ECOS {res.get('CODE', '')} {res.get('MESSAGE', str(j)[:150])}")
+    rows = j["StatisticSearch"]["row"]
     idx = pd.to_datetime([r["TIME"] for r in rows], format="%Y%m%d")
     return pd.Series([num(r["DATA_VALUE"]) for r in rows], index=idx).dropna()
 

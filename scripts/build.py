@@ -18,13 +18,22 @@ from util import log, now_kst, read_json, safe, write_json  # noqa: E402
 
 
 class _Collect(logging.Handler):
+    """경고를 종류별로 묶어 보관: 같은 실패가 수백 번 반복돼도 다른 경고(13F·NDX 등)가 잘리지 않게."""
     def __init__(self):
         super().__init__(logging.WARNING)
-        self.msgs = []
+        self.groups = {}
 
     def emit(self, r):
-        if len(self.msgs) < 80:
-            self.msgs.append(r.getMessage())
+        import re
+        m = r.getMessage()
+        head = m.split(":", 1)[0]
+        key = re.sub(r"\b[0-9A-Z]{6}\b|\b\d+\b", "#", head)
+        g = self.groups.setdefault(key, {"n": 0, "sample": m[:400]})
+        g["n"] += 1
+
+    @property
+    def msgs(self):
+        return [(f"[×{g['n']}] " if g["n"] > 1 else "") + g["sample"] for g in self.groups.values()][:150]
 
 
 WARN = _Collect()
@@ -246,6 +255,39 @@ def build():
                 row["tags"] = row.get("tags", []) + ["유동성 부족"]
         return row
 
+    # 신호 검증에서 기본안보다 앞 60%·뒤 40% 모두 나았던 개선안만 실시간에 반영 (추세추종)
+    var_spec = {mk: ((st_sig.get("results") or {}).get(f"trend_{mk}") or {}).get("rec_spec") for mk in ("KR", "US")}
+    mkt_ok = {}
+    for mk, key in (("KR", "KOSPI"), ("US", "SPX")):
+        sr = raw.get(key)
+        mkt_ok[mk] = bool(sr.iloc[-1] > sr.tail(200).mean()) if sr is not None and len(sr.dropna()) >= 200 else True
+
+    def apply_variant(row, c, mk):
+        spec = var_spec.get(mk)
+        if not spec:
+            row["exit_mode"] = "fixed"
+            return row
+        mode, wide, mkt, band = spec
+        cut = cuts.get(f"trend_{mk}") or 70
+        if mkt and not mkt_ok[mk] and row["signal"] == "매수":
+            row["signal"] = "관심"
+            row["tags"] = row.get("tags", []) + ["시장 필터: 지수 200일선 아래"]
+        if band and row["buy"] >= cut + band and row["signal"] == "매수":
+            row["signal"] = "관심"
+            row["tags"] = row.get("tags", []) + ["점수 과열 구간"]
+        row["exit_mode"] = mode
+        if mode == "trail" and row.get("entry") and row.get("stop"):
+            e = float(row["entry"])
+            stop = float(row["stop"])
+            if wide:
+                atr = float(c["df"]["atr"].iloc[-1])
+                stop = min(stop, e * (1 - float(np.clip(2.5 * atr / e, 0.04, 0.15))))
+            rp = (e - stop) / e
+            row.update(stop=round(stop, 2 if mk == "US" else 0), risk_pct=rp, target=round(e * (1 + 2 * rp), 2 if mk == "US" else 0),
+                       reward_pct=2 * rp, rr=2.0,
+                       exit_rule="2R(목표가)에서 절반 익절 후 손절을 본전으로, 나머지는 최고 종가−3ATR 추적 손절, 최대 120일")
+        return row
+
     out = {"trend": [], "value": [], "flow": []}
     for mk in ("KR", "US"):
         sub = [c for c in ctxs if c["market"] == mk]
@@ -259,7 +301,7 @@ def build():
             b = base(c)
             t = safe(lambda: trend.score(c, cuts.get(f"trend_{mk}")), None, f"trend {c['code']}")
             if t:
-                out["trend"].append(post_filter({**b, **t}, mk))
+                out["trend"].append(apply_variant(post_filter({**b, **t}, mk), c, mk))
             v = safe(lambda: value.score(c, {k: float(ranks[k].iloc[i]) for k in ranks}), None, f"value {c['code']}")
             if v:
                 v["tv20"] = float((c["df"]["close"] * c["df"]["volume"]).tail(20).mean())
@@ -279,7 +321,8 @@ def build():
             keep += top_buy + top_sell
         out[k] = keep
     write_json(os.path.join(C.DATA_DIR, "strategies.json"),
-               {**out, "cuts": {f"{k}_{mk}": cuts.get(f"{k}_{mk}") for k, mk in (("trend", "KR"), ("trend", "US"), ("flow", "KR"))}})
+               {**out, "cuts": {f"{k}_{mk}": cuts.get(f"{k}_{mk}") for k, mk in (("trend", "KR"), ("trend", "US"), ("flow", "KR"))},
+                "variants": {mk: (st_sig.get("variants") or {}).get(f"trend_{mk}") for mk in ("KR", "US")}, "market_ok": mkt_ok})
 
     # ---------- AI 직원 위원회 ----------
     com_rows = []
@@ -380,8 +423,9 @@ def build():
     # ---------- 주 1회: 장기 일봉 → 신호 검증(추세·수급) + 국내 위원회 백테스트(DART) ----------
     bt_state = os.path.join(C.STATE_DIR, "backtest_result.json")
     sg_state = os.path.join(C.STATE_DIR, "sigtest_result.json")
+    _sg_prev = read_json(sg_state, {}) or {}
     weekly_due = os.environ.get("QD_BACKTEST") == "1" or (
-        d["mode"] == "LIVE" and (read_json(sg_state, {}) or {}).get("week") != wk)
+        d["mode"] == "LIVE" and (_sg_prev.get("week") != wk or _sg_prev.get("version", 1) < 2))   # 검증 방식이 바뀌면 바로 재실행
     elapsed = (now_kst() - t0).total_seconds() / 60
     if weekly_due and elapsed > 45 and os.environ.get("QD_BACKTEST") != "1":
         # 첫 실행처럼 수집이 오래 걸린 회차는 주간 검증을 다음 실행으로 미뤄 90분 제한 안에 끝내고 캐시부터 저장
@@ -397,12 +441,22 @@ def build():
             import data_us
             from concurrent.futures import ThreadPoolExecutor
             with ThreadPoolExecutor(6) as ex:
-                long_kr = dict(zip(kr_codes, ex.map(lambda c: safe(lambda: data_kr._naver_ohlcv(c, 1450), None, f"장기일봉 {c}"), kr_codes)))
+                long_kr = dict(zip(kr_codes, ex.map(lambda c: data_kr.long_ohlcv(c), kr_codes)))
             long_kr = {c: v for c, v in long_kr.items() if v is not None and len(v) > 300}
+            log.info("국내 장기일봉 %d / %d 종목", len(long_kr), len(kr_codes))
             long_us = data_us.prices(us_codes, "5y")
             kospi = safe(lambda: data_kr._naver_ohlcv("KOSPI", 1450)["close"], None, "코스피 장기")
+            if kospi is None:
+                def _ks():
+                    import yfinance as yf
+                    k = yf.Ticker("^KS11").history(period="5y", auto_adjust=False)["Close"]
+                    k.index = pd.to_datetime(k.index).tz_localize(None)
+                    return k
+                kospi = safe(_ks, None, "코스피 장기 yahoo")
             if kospi is None and raw.get("KOSPI") is not None:
                 kospi = raw["KOSPI"]
+            spy = safe(lambda: data_us.prices(["SPY"], "5y").get("SPY"), None, "SPY 장기")
+            bench = {"KR": kospi, "US": spy["close"] if spy is not None else raw.get("SPX")}
             hist = backtest.collect_hist(kr_codes) if os.environ.get("DART_API_KEY") else {}
         else:
             import synthetic as S
@@ -412,9 +466,10 @@ def build():
             for c, v in long_kr.items():
                 v["high"], v["low"] = v[["open", "close"]].max(axis=1) * 1.01, v[["open", "close"]].min(axis=1) * 0.99
                 v["volume"] = 1e6
+            bench = {"KR": kospi, "US": None}
         # 신호 검증
         kr_flows = {c["code"]: c["flows"] for c in ctxs if c["market"] == "KR" and c["flows"] is not None}
-        sg = safe(lambda: sigtest.run(long_kr, long_us, kr_flows), None, "신호 검증")
+        sg = safe(lambda: sigtest.run(long_kr, long_us, kr_flows, bench), None, "신호 검증")
         if sg:
             sg["week"] = wk
             write_json(sg_state, sg)
@@ -517,7 +572,8 @@ def build():
         for r in out[k]:
             if r["signal"] == "매수":
                 sigs.append({"asof": r.get("asof"), "strategy": k, "market": r["market"], "code": r["code"], "name": r["name"], "entry": r.get("entry"),
-                             "stop": r.get("stop"), "target": r.get("target"), "entry_type": r.get("entry_type"), "buy": r["buy"]})
+                             "stop": r.get("stop"), "target": r.get("target"), "entry_type": r.get("entry_type"), "buy": r["buy"],
+                             "exit_mode": r.get("exit_mode", "fixed")})
     for r in screens["oneil"]:
         if r["score"] >= 85:
             sigs.append({"strategy": "oneil", "market": r["market"], "code": r["code"], "name": r["name"], "entry": r.get("entry"),
@@ -530,7 +586,7 @@ def build():
     meta = {"updated_at": now_kst().strftime("%Y-%m-%d %H:%M"), "started_at": t0.strftime("%Y-%m-%d %H:%M"), "mode": d["mode"],
             "counts": {"KR": sum(c["market"] == "KR" for c in ctxs), "US": sum(c["market"] == "US" for c in ctxs),
                        "charts": n, **{k: len(v) for k, v in out.items()}},
-            "warnings": WARN.msgs[:40], "n_warnings": len(WARN.msgs), "coverage": cov, "degraded": degraded}
+            "warnings": WARN.msgs[:60], "n_warnings": sum(g["n"] for g in WARN.groups.values()), "coverage": cov, "degraded": degraded}
     write_json(os.path.join(C.DATA_DIR, "meta.json"), meta)
     log.info("빌드 완료: %s", meta["counts"])
 
@@ -552,5 +608,5 @@ if __name__ == "__main__":
             write_json(os.path.join(C.DATA_DIR, "meta.json"), {"updated_at": now_kst().strftime("%Y-%m-%d %H:%M"), "mode": "ERROR",
                                                               "warnings": [status["error"]], "n_warnings": 1, "counts": {}})
     status.update(finished=now_kst().strftime("%Y-%m-%d %H:%M:%S"), seconds=round(time.time() - t_start),
-                  warnings=WARN.msgs[:80], n_warnings=len(WARN.msgs))
+                  warnings=WARN.msgs, n_warnings=sum(g["n"] for g in WARN.groups.values()))
     write_json(os.path.join(C.STATE_DIR, "last_run.json"), status)

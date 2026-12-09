@@ -39,24 +39,56 @@ def _eval(sig: dict, df: pd.DataFrame) -> dict:
     if fill_px <= stop:  # 시가가 이미 손절선 아래로 갭 → 진입하지 않음
         s.update(status="진입취소(갭)", closed=s["filled"])
         return s
-    if True:
-        for n, (dt, b) in enumerate(bars.iterrows(), 1):
-            o = b["open"] if n > 1 else fill_px
-            if b["low"] <= stop:
-                s.update(status="손절", exit=float(min(stop, o)), closed=str(dt.date()))
-                break
-            if b["high"] >= target:
-                s.update(status="목표달성", exit=float(max(target, o)), closed=str(dt.date()))
-                break
-            if n >= MAX_DAYS.get(sig["strategy"], 40):
-                s.update(status="만기청산", exit=float(b["close"]), closed=str(dt.date()))
-                break
-        else:
-            s.update(status="보유중", exit=float(bars["close"].iloc[-1]))
+    res = walk(bars, fill_px, stop, target, sig.get("exit_mode", "fixed"), MAX_DAYS.get(sig["strategy"], 40))
+    s.update(res)
     if s.get("exit"):
-        s["ret"] = s["exit"] / fill_px - 1
-        s["r_mult"] = (s["exit"] - fill_px) / (fill_px - stop) if fill_px > stop else -1.0
+        s["ret"] = res.get("ret_blend", s["exit"] / fill_px - 1)
+        s["r_mult"] = (s["ret"] * fill_px) / (fill_px - stop) if fill_px > stop else -1.0
     return s
+
+
+TRAIL = {"k": 3.0, "part_r": 2.0, "max_days": 120}
+
+
+def walk(bars: pd.DataFrame, fill_px: float, stop: float, target: float, mode: str = "fixed", max_days: int = 40) -> dict:
+    """체결 이후 청산 판정. bars 첫 봉이 체결 봉.
+    fixed: 고정 손절·목표·만기 (기존 방식)
+    trail: 2R 도달 시 절반 익절 후 손절을 본전으로, 나머지는 '최고 종가 − 3ATR' 추적 손절, 최대 120일.
+           큰 추세를 끝까지 따라가 이익 폭을 키우는 방식 (승률은 낮아질 수 있음)"""
+    o, h, l, c = (bars[k].to_numpy(float) for k in ("open", "high", "low", "close"))
+    atr = bars["atr"].to_numpy(float) if "atr" in bars else np.full(len(bars), np.nan)
+    idx = bars.index
+    if mode == "fixed":
+        for n in range(len(bars)):
+            op = o[n] if n > 0 else fill_px
+            if l[n] <= stop:
+                return {"status": "손절", "exit": float(min(stop, op)), "closed": str(idx[n].date())}
+            if h[n] >= target:
+                return {"status": "목표달성", "exit": float(max(target, op)), "closed": str(idx[n].date())}
+            if n + 1 >= max_days:
+                return {"status": "만기청산", "exit": float(c[n]), "closed": str(idx[n].date())}
+        return {"status": "보유중", "exit": float(c[-1])}
+    risk = fill_px - stop
+    part_px = fill_px + TRAIL["part_r"] * risk
+    st, hi, half = stop, fill_px, None
+    for n in range(len(bars)):
+        op = o[n] if n > 0 else fill_px
+        if l[n] <= st:
+            px = float(min(st, op))
+            ret = (0.5 * (half / fill_px - 1) + 0.5 * (px / fill_px - 1)) if half else px / fill_px - 1
+            return {"status": "추적청산" if half or st > stop else "손절", "exit": px, "closed": str(idx[n].date()),
+                    "ret_blend": ret, "partial": bool(half)}
+        if half is None and h[n] >= part_px:
+            half = float(max(part_px, op))
+            st = max(st, fill_px)
+        hi = max(hi, c[n])
+        a = atr[n - 1] if n > 0 and atr[n - 1] == atr[n - 1] else (atr[n] if atr[n] == atr[n] else risk)
+        st = max(st, hi - TRAIL["k"] * a)
+        if n + 1 >= TRAIL["max_days"]:
+            ret = (0.5 * (half / fill_px - 1) + 0.5 * (c[n] / fill_px - 1)) if half else c[n] / fill_px - 1
+            return {"status": "만기청산", "exit": float(c[n]), "closed": str(idx[n].date()), "ret_blend": ret, "partial": bool(half)}
+    ret = (0.5 * (half / fill_px - 1) + 0.5 * (c[-1] / fill_px - 1)) if half else c[-1] / fill_px - 1
+    return {"status": "보유중", "exit": float(c[-1]), "ret_blend": ret, "partial": bool(half)}
 
 
 def update(new_signals: list[dict], prices: dict, today: str) -> dict:
@@ -81,7 +113,7 @@ def update(new_signals: list[dict], prices: dict, today: str) -> dict:
     summary = {}
     for strat in sorted({s["strategy"] for s in out}):
         rows = [s for s in out if s["strategy"] == strat]
-        closed = [s for s in rows if s.get("status") in ("손절", "목표달성", "만기청산")]
+        closed = [s for s in rows if s.get("status") in ("손절", "목표달성", "만기청산", "추적청산")]
         wins = [s for s in closed if (s.get("ret") or 0) > 0]
         summary[strat] = {
             "signals": len(rows), "closed": len(closed), "open": sum(s.get("status") in ("대기", "보유중") for s in rows),

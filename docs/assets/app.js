@@ -120,7 +120,8 @@ function viewMacro() {
     if (!cs.length) continue;
     h += `<div class="section"><h2>${g}</h2></div><div class="grid gcards">${cs.map(mcard).join('')}</div>`;
   }
-  $('#app').innerHTML = h;
+  $('#app').innerHTML = h + '<div id="mmwrap"><div class="empty">경제지표·섹터·일정 불러오는 중…</div></div>';
+  renderMM();
 }
 function mcard(c) {
   return `<div class="card click mcard ${c.notable ? 'notable' : ''}" onclick="macroChart('${c.key}')">
@@ -218,7 +219,8 @@ async function detail(k, mk, code, planOverride) {
     ${r.entry ? `<div class="plan"><div><small>진입가 · ${esc(r.entry_type)}</small><b>${price(r.entry, mk)}</b></div>
       <div><small>손절가</small><b class="down">${price(r.stop, mk)}</b> <span class="small dim">${pct(-r.risk_pct)}</span></div>
       <div><small>목표가</small><b class="up">${price(r.target, mk)}</b> <span class="small dim">${pct(r.reward_pct)}</span></div>
-      <div><small>손익비</small><b>${f2(r.rr, 2)}</b></div><div><small>보유기간</small><b style="font-size:14px">${esc(r.horizon || '-')}</b></div></div>` : ''}
+      <div><small>손익비</small><b>${f2(r.rr, 2)}</b></div><div><small>보유기간</small><b style="font-size:14px">${esc(r.horizon || '-')}</b></div></div>
+      ${r.exit_rule ? `<div class="note small" style="margin:6px 0"><b>청산 규칙 (검증 통과안 적용)</b> ${esc(r.exit_rule)}</div>` : ''}` : ''}
     <div class="legend"><span><i style="background:#f5b021"></i>MA5</span><span><i style="background:#ff7ab6"></i>MA10</span><span><i style="background:#20d3c2"></i>MA20</span><span><i style="background:#7c9cff"></i>MA60</span><span><i style="background:#a78bfa"></i>MA120</span><span><i style="background:#8b94a7"></i>매물대(POC)</span></div>
     <div id="dc" class="chart"></div>
     <div class="grid g2" style="margin-top:12px">
@@ -741,8 +743,134 @@ function sgBlock() {
       ${R.parts.map(p => { const good = (p.ic_is ?? 0) > 0.01 && (p.ic_oos ?? 0) > 0.01, bad = (p.ic_is ?? 0) < -0.01 && (p.ic_oos ?? 0) < -0.01;
         return `<tr><td class="l">${esc(p.part)}</td><td class="num">${f2(p.hi_is, 3)}</td><td class="num">${f2(p.lo_is, 3)}</td><td class="num ${cls(p.ic_is)}">${f2(p.ic_is, 3)}</td><td class="num">${f2(p.hi_oos, 3)}</td><td class="num">${f2(p.lo_oos, 3)}</td><td class="num ${cls(p.ic_oos)}">${f2(p.ic_oos, 3)}</td><td class="l"><span class="tag ${good ? 'ok' : bad ? 's-매도' : ''}">${good ? '유효' : bad ? '역효과' : '불분명'}</span></td></tr>`; }).join('')}</tbody></table></div>
       <div class="small dim">'역효과' 항목은 점수가 높을수록 실제 성과가 나빴다는 뜻 → 가중치를 낮추거나 반대로 써야 할 후보.</div>` : ''}
+      ${R.variants?.length ? `<h3 style="margin-top:12px">개선안 비교 <span class="small muted">같은 신호·같은 기준점, 청산·필터 규칙만 변경 · 초과수익 = 같은 보유기간 ${k.endsWith('KR') ? '코스피' : 'S&P500(SPY)'} 수익 차감</span></h3>
+      <div class="tablewrap"><table><thead><tr><th class="l">방식</th><th>앞60% 거래</th><th>승률</th><th>거래당</th><th>초과수익</th><th>손익비</th><th>뒤40% 거래</th><th>승률</th><th>거래당</th><th>초과수익</th><th>손익비</th></tr></thead><tbody>
+      ${R.variants.map(v => { const c2 = x => x?.n ? `<td class="num">${x.n}</td><td class="num">${(x.win * 100).toFixed(0)}%</td><td class="num ${cls(x.avg_ret)}">${pct(x.avg_ret, 2)}</td><td class="num ${cls(x.avg_excess)}">${x.avg_excess == null ? '-' : pct(x.avg_excess, 2)}</td><td class="num">${f2(x.payoff, 2)}</td>` : '<td colspan="5" class="num">-</td>';
+        return `<tr style="${v.name === R.rec_variant ? 'background:color-mix(in srgb,var(--accent) 14%,transparent)' : ''}"><td class="l">${esc(v.label)}${v.name === R.rec_variant ? ' <span class="tag ok">추천·적용</span>' : ''}</td>${c2(v.is)}${c2(v.oos)}</tr>`; }).join('')}</tbody></table></div>
+      <div class="small dim">손익비 = 평균 이익 ÷ 평균 손실. 앞 60%와 뒤 40% 모두에서 기본안보다 초과수익이 0.2%p 이상 높을 때만 '추천'으로 실시간 신호에 반영합니다.</div>` : ''}
       <h3 style="margin-top:12px">연도별 (적용 기준)</h3><div class="tablewrap"><table><thead><tr><th class="l">연도</th><th>거래</th><th>승률</th><th>평균수익</th><th>평균R</th></tr></thead><tbody>
       ${R.years.map(y => `<tr><td class="l">${y.year}</td>${y.n ? cell(y) : '<td colspan="4">-</td>'}</tr>`).join('')}</tbody></table></div></div></div>`;
 }
 
 load();
+
+/* ---------------- Macro Insight 연동: 경제지표·섹터·심리·일정 ----------------
+   같은 도메인(pbhyun.github.io)의 Macro Insight 수집 결과(market.json)를 그대로 읽어 표시 → 수집은 한 번만 */
+const MM_URLS = ['https://pbhyun.github.io/Macro-insight/data/market.json', '../Macro-insight/data/market.json'];
+const MM_SITE = 'https://pbhyun.github.io/Macro-insight/';
+async function mmLoad() {
+  if (D.mm !== undefined) return D.mm;
+  for (const u of MM_URLS) {
+    try { const r = await fetch(u + '?t=' + Date.now()); if (r.ok) { D.mm = await r.json(); return D.mm; } } catch (e) {}
+  }
+  D.mm = null; return null;
+}
+const TONE = {hawk: ['금리↑', 'var(--up)'], dove: ['금리↓', 'var(--down)'], flat: ['중립', 'var(--sub)']};
+const mmv = (m, v) => v == null ? '-' : Number(v).toLocaleString('ko-KR', {minimumFractionDigits: m.dec ?? 1, maximumFractionDigits: m.dec ?? 1}) + (['%', '%p'].includes(m.unit) ? m.unit : '');
+const fd = d => d ? d.slice(5).replace('-', '.') : '';
+function qdSignals() {   // Quant Desk 신호 종목 (시장|코드 → [전략·신호])
+  const out = {};
+  for (const [k, nm] of [['trend', '추세'], ['value', '가치'], ['flow', '수급']])
+    for (const r of ((D.strat || {})[k] || [])) if (['매수', '관심'].includes(r.signal)) (out[r.market + '|' + r.code] ||= []).push(`${nm} ${r.signal}`);
+  return out;
+}
+function mmTone(t) { const x = TONE[t] || TONE.flat; return `<span class="tag" style="color:${x[1]};border-color:${x[1]}">${x[0]}</span>`; }
+function heatBg(v, mx) { if (v == null) return ''; const a = Math.min(.45, Math.abs(v) / (mx || 10) * .45 + .05); return `background:${v >= 0 ? `rgba(255,77,94,${a})` : `rgba(61,139,255,${a})`}`; }
+
+async function renderMM() {
+  const box = $('#mmwrap'); if (!box) return;
+  const M = await mmLoad();
+  if (!$('#mmwrap')) return;
+  if (!M) { box.innerHTML = `<div class="note">Macro Insight 데이터(경제지표·섹터·일정)를 불러오지 못했습니다. <a href="${MM_SITE}" target="_blank">Macro Insight 열기</a></div>`; return; }
+  const S = M.macro_summary || {}, sig = qdSignals();
+  let h = `<div class="section"><h2>경제지표 한눈에</h2><span class="small muted">Macro Insight ${esc((M.updated || '').slice(0, 16).replace('T', ' '))} 수집 · 규칙 기반 참고용 해석 · <a href="${MM_SITE}#macro" target="_blank">자세히 →</a></span></div>
+  <div class="card"><div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center"><span class="tag" style="color:var(--up);border-color:var(--up)">금리↑ 요인 ${S.hawk ?? '-'}</span><span class="tag" style="color:var(--down);border-color:var(--down)">금리↓ 요인 ${S.dove ?? '-'}</span><span class="tag">중립 ${S.flat ?? '-'}</span></div>
+    <div style="margin:10px 0">${S.msg || ''}</div>
+    ${(S.upcoming || []).length ? `<div class="small muted">다가오는 발표: ${(S.upcoming || []).slice(0, 6).map(u => `<span class="pill">${fd(u.date)} ${esc(u.time)} <b style="font-family:inherit">${esc(u.name.replace(/\s*\(.*\)/, ''))}</b>${u.fc ? ' 예상 ' + esc(u.fc) : ''}</span>`).join(' ')}</div>` : ''}</div>
+  <div class="grid gmm" style="margin-top:12px">${(M.macro || []).map((m, i) => `<div class="card click mmc" onclick="mmMacro(${i})">
+    <div class="t"><span>${esc(m.name)}</span><span class="dim">${esc(m.date)}</span></div>
+    <div style="display:flex;align-items:baseline;gap:8px"><span class="v">${mmv(m, m.value)}</span><span class="small muted">이전 ${mmv(m, m.prev)}</span><span style="margin-left:auto">${mmTone(m.tone)}</span></div>
+    <div class="small"><b style="color:${(TONE[m.tone] || TONE.flat)[1]}">${esc(m.tag || '')}</b> <span class="muted">${esc(m.ref || '')}</span></div>
+    <div class="small muted" style="margin-top:3px">${esc(m.impact || '')}</div>
+    ${m.next ? `<div class="small" style="margin-top:3px">다음 발표 <b>${fd(m.next.date)} ${esc(m.next.time)}</b>${m.next.fc ? ` · 예상 <b>${esc(m.next.fc)}</b>` : ''}</div>` : ''}
+    ${spark((m.series || []).slice(-60), 60)}</div>`).join('')}</div>`;
+  // 섹터
+  h += `<div class="section"><h2>섹터별 강세</h2><span class="small muted">섹터 ETF 수익률 · 1개월 순 · 행을 누르면 구성 상위 5종목과 기준 대비 추이 · <b style="color:var(--warn)">⚑</b> = Quant Desk 매수·관심 신호 종목 포함</span></div><div class="grid g2">`;
+  for (const mk of ['us', 'kr']) {
+    const X = (M.sectors || {})[mk]; if (!X || !X.items) continue;
+    const cols = [['w1', '1주'], ['m1', '1개월'], ['m3', '3개월'], ['m6', '6개월'], ['y1', '1년']], mx = {};
+    cols.forEach(([k]) => mx[k] = Math.max(...X.items.map(i => Math.abs(i[k] ?? 0)), 1));
+    const items = [...X.items].sort((a, b) => a.ticker === X.bench ? -1 : b.ticker === X.bench ? 1 : (b.m1 ?? -1e9) - (a.m1 ?? -1e9));
+    const MK = mk === 'us' ? 'US' : 'KR';
+    h += `<div class="card"><h3>${mk === 'us' ? '🇺🇸 미국 섹터' : '🇰🇷 한국 섹터'} <span class="small muted">${fd(X.asof)} 종가</span></h3><div class="tablewrap" style="border:0"><table><thead><tr><th class="l">섹터</th>${cols.map(([, n]) => `<th>${n}</th>`).join('')}</tr></thead><tbody>
+      ${items.map(it => { const flag = (it.holdings || []).some(x => sig[MK + '|' + x.symbol]);
+        return `<tr onclick="mmSector('${mk}','${esc(it.ticker)}')"><td class="l"><b>${esc(it.name)}</b>${flag ? ' <b style="color:var(--warn)">⚑</b>' : ''} <span class="dim small">${esc(it.ticker)}</span></td>${cols.map(([k]) => `<td class="num" style="${heatBg(it[k], mx[k])}">${it[k] == null ? '-' : (it[k] > 0 ? '+' : '') + it[k].toFixed(1) + '%'}</td>`).join('')}</tr>`; }).join('')}</tbody></table></div></div>`;
+  }
+  h += `</div>`;
+  // 심리
+  h += `<div class="section"><h2>시장 심리</h2><span class="small muted">전일 · 1주 · 1개월 · 1년 전과 비교</span></div><div class="grid gcards">${(M.sentiment || []).map((s, i) => `<div class="card click mcard" onclick="mmSent(${i})">
+    <div class="t"><span>${esc(s.name)}</span><span class="dim">${fd(s.date)}</span></div><div class="v">${s.now == null ? '-' : s.scale === 'vix' ? s.now.toFixed(2) : s.now} <span class="small muted">${esc(s.label || '')}</span></div>
+    <div class="chg"><span>전일 ${s.prev ?? '-'}</span><span>1주 ${s.w1 ?? '-'}</span><span>1개월 ${s.m1 ?? '-'}</span><span>1년 ${s.y1 ?? '-'}</span></div>${spark((s.series || []).slice(-250), 250)}</div>`).join('')}</div>`;
+  // 일정
+  const C = M.calendar || {}; const ev = (C.events || []).map((e, i) => ({...e, i}));
+  const mine = [];
+  for (const k of ['trend', 'value', 'flow']) for (const r of ((D.strat || {})[k] || [])) if (r.earnings && ['매수', '관심'].includes(r.signal)) mine.push(r);
+  const seen = new Set();
+  for (const r of mine) { const key = r.market + '|' + r.code; if (seen.has(key)) continue; seen.add(key);
+    if (!ev.some(e => (e.symbol === r.code || e.code === r.code) && e.date === r.earnings) && r.earnings >= (C.start || '') && r.earnings <= (C.end || '9'))
+      ev.push({date: r.earnings, time: '', country: r.market === 'US' ? '미국' : '한국', title: `${r.name} 실적 (Quant Desk 신호 종목)`, kind: r.market === 'US' ? 'earn_us' : 'earn_kr', symbol: r.market === 'US' ? r.code : undefined, code: r.market === 'KR' ? r.code : undefined, imp: 2, i: -1}); }
+  ev.sort((a, b) => (a.date + (a.time || '99')).localeCompare(b.date + (b.time || '99')));
+  const today = new Date(Date.now() + 9 * 3600e3).toISOString().slice(0, 10);
+  const up = ev.filter(e => e.date >= today);
+  const byD = {}; up.forEach(e => (byD[e.date] ||= []).push(e));
+  const KC = {macro: ['지표', '#5b7cfa'], earn_kr: ['국내 실적', '#18a37a'], earn_us: ['해외 실적', '#f0b429']};
+  h += `<div class="section"><h2>향후 일정</h2><span class="small muted">한국시간 · ${fd(C.start)}~${fd(C.end)} · <b style="color:var(--warn)">⚑</b> = Quant Desk 매수·관심 신호 종목 · <a href="${MM_SITE}#calendar" target="_blank">주간 캘린더 →</a></span></div>
+    <div class="card" style="max-height:520px;overflow:auto">${Object.entries(byD).map(([d, es]) => `<div style="display:grid;grid-template-columns:78px 1fr;border-top:1px solid var(--line);padding:6px 0">
+      <div><b>${fd(d)}</b><div class="small dim">${'일월화수목금토'[new Date(d + 'T00:00:00Z').getUTCDay()]}요일${d === today ? ' · 오늘' : ''}</div></div><div>${es.map(e => { const mk = e.kind === 'earn_us' ? 'US' : 'KR'; const q = sig[mk + '|' + (e.symbol || e.code)];
+        const fc = e.kind === 'earn_us' ? e.fc : e.kind === 'macro' ? ((e.rows || []).find(r => r[2]) || [])[2] : '';
+        return `<div class="click small" style="padding:2px 0;cursor:pointer" ${e.i >= 0 ? `onclick="mmEvent(${e.i})"` : ''}><span class="num dim">${esc(e.time || '--:--')}</span> <span class="tag" style="color:${KC[e.kind || 'macro'][1]};border-color:${KC[e.kind || 'macro'][1]}">${KC[e.kind || 'macro'][0]}</span>
+          <span style="${(e.imp || 2) >= 3 ? 'font-weight:700' : ''}">${esc(e.title)}</span>${fc ? ` <span class="dim">예상 ${esc(fc)}</span>` : ''}${q ? ` <b style="color:var(--warn)">⚑ ${esc(q.join('·'))}</b>` : ''}</div>`; }).join('')}</div></div>`).join('') || '<div class="muted">예정 일정 없음</div>'}</div>`;
+  box.innerHTML = h;
+}
+function lwcLines(el, series, opt = {}) {
+  const ch = LightweightCharts.createChart(el, chartTheme());
+  const cols = ['#7c9cff', '#8b94a7', '#20d3c2'];
+  series.forEach((s, i) => { const x = opt.hist ? ch.addHistogramSeries({color: cols[i]}) : ch.addLineSeries({color: s.color || cols[i], lineWidth: 2});
+    x.setData((s.points || []).filter(p => p[1] != null).map(([t, v]) => ({time: t.length === 7 ? t + '-01' : t, value: v, ...(opt.hist ? {color: v >= 0 ? '#ff4d5e' : '#3d8bff'} : {})}))); });
+  ch.timeScale().fitContent(); return ch;
+}
+function mmMacro(i) {
+  const m = D.mm.macro[i], n = m.next;
+  openModal(`<h3>${esc(m.name)} <span class="muted small">${esc(m.source)} · ${esc(m.date)}</span></h3>
+    <div class="plan"><div><small>최근</small><b>${mmv(m, m.value)}</b></div><div><small>이전</small><b>${mmv(m, m.prev)}</b></div><div><small>판단</small><b style="font-family:inherit;color:${(TONE[m.tone] || TONE.flat)[1]}">${esc(m.tag)}</b></div>
+    ${n ? `<div><small>다음 발표</small><b>${fd(n.date)} ${esc(n.time)}</b></div><div><small>시장 예상</small><b title="${esc(n.fc_note || '')}">${esc(n.fc || '-')}</b></div>` : ''}</div>
+    <div class="note">${esc(m.ref)}<br><b>시장 영향</b> ${esc(m.impact)}${n && n.fc && n.up ? `<br>예상 상회 시 ${esc(n.up)} / 하회 시 ${esc(n.dn)}` : ''}</div>
+    <div class="small muted">최근 ${(m.recent || []).map(([d, v]) => `${esc(d)} <b>${mmv(m, v)}</b>`).join(' · ')}</div><div id="mc" class="chart sm"></div>`,
+    () => lwcLines($('#mc'), [{points: m.series}], {hist: !!m.bar}));
+}
+function mmSector(mk, t) {
+  const X = D.mm.sectors[mk], it = X.items.find(x => x.ticker === t), b = X.items.find(x => x.ticker === X.bench), PX = D.mm.sectors.px || {}, sig = qdSignals(), MK = mk === 'us' ? 'US' : 'KR';
+  const pc = v => v == null ? '-' : `<span class="${cls(v)}">${v > 0 ? '+' : ''}${v.toFixed(1)}%</span>`;
+  const reb = a => { a = (a || []).filter(p => p[1] != null); const c = a.length ? Date.parse(a[a.length - 1][0]) - 365 * 864e5 : 0; a = a.filter(p => Date.parse(p[0]) >= c); const z = a.length ? a[0][1] : 1; return a.map(p => [p[0], +(p[1] / z * 100).toFixed(2)]); };
+  openModal(`<h3>${esc(it.name)} <span class="muted small">${esc(it.ticker)}${it.pname ? ' · ' + esc(it.pname) : ''}</span></h3>
+    ${(it.holdings || []).length ? `<div class="tablewrap"><table><thead><tr><th class="l">구성 상위 5종목</th><th>비중</th><th>현재가</th><th>1주</th><th>1개월</th><th>3개월</th><th class="l">Quant Desk</th></tr></thead><tbody>${it.holdings.map(x => { const p = PX[x.symbol] || {}; const q = sig[MK + '|' + x.symbol];
+      return `<tr><td class="l"><b>${esc(x.name)}</b> <span class="dim small">${esc(x.symbol || '')}</span></td><td>${x.weight == null ? '-' : x.weight.toFixed(1) + '%'}</td><td class="num">${p.last == null ? '-' : f2(p.last, p.last >= 1000 ? 0 : 2)}</td><td>${pc(p.w1)}</td><td>${pc(p.m1)}</td><td>${pc(p.m3)}</td><td class="l">${q ? `<b style="color:var(--warn)">⚑ ${esc(q.join('·'))}</b>` : '<span class="dim">-</span>'}</td></tr>`; }).join('')}</tbody></table></div>` : ''}
+    <div class="legend" style="margin-top:10px"><span><i style="background:#7c9cff"></i>${esc(it.name)}</span>${b && b !== it ? `<span><i style="background:#8b94a7"></i>${mk === 'us' ? 'S&P 500' : 'KODEX 200'}</span>` : ''}<span class="dim">최근 1년, 시작=100</span></div><div id="mc" class="chart sm"></div>`,
+    () => lwcLines($('#mc'), [{points: reb(it.s)}].concat(b && b !== it ? [{points: reb(b.s)}] : [])));
+}
+function mmSent(i) {
+  const s = D.mm.sentiment[i];
+  openModal(`<h3>${esc(s.name)} <span class="muted small">${esc(s.note || '')}</span></h3><div class="plan"><div><small>현재</small><b>${s.now}</b></div><div><small>전일</small><b>${s.prev ?? '-'}</b></div><div><small>1주 전</small><b>${s.w1 ?? '-'}</b></div><div><small>1개월 전</small><b>${s.m1 ?? '-'}</b></div><div><small>1년 전</small><b>${s.y1 ?? '-'}</b></div></div>
+    ${(s.components || []).length ? `<div class="small muted">${s.components.map(c => `${esc(c.name)} <b>${c.value}</b>`).join(' · ')}</div>` : ''}<div id="mc" class="chart sm"></div>`, () => lwcLines($('#mc'), [{points: s.series}]));
+}
+function mmEvent(i) {
+  const M = D.mm, e = M.calendar.events[i], m = e.mkey && (M.macro || []).find(x => x.key === e.mkey);
+  let rows = e.rows || [];
+  if (e.kind === 'macro' && !rows.length && m) rows = [[m.name, `${mmv(m, m.value)} (${m.date})`, m.next && m.next.date === e.date ? (m.next.fc || '-') : '-']];
+  const hdr = e.kind === 'macro' ? ['지표', '이전', '예상', '실제'] : ['항목', '값', '비고'];
+  const px = (M.calendar.px || {})[e.symbol || e.code];
+  openModal(`<h3>${esc(e.title)} <span class="muted small">${e.date.replace(/-/g, '.')} ${esc(e.time || '시간 미정')} · ${esc(e.country)}</span></h3>
+    ${rows.length ? `<div class="tablewrap"><table><thead><tr>${hdr.map((x, j) => `<th class="${j ? '' : 'l'}">${x}</th>`).join('')}</tr></thead><tbody>${rows.map(r => `<tr>${hdr.map((_, j) => `<td class="${j ? 'num' : 'l'}">${esc(r[j] ?? '')}</td>`).join('')}</tr>`).join('')}</tbody></table></div>` : ''}
+    ${m ? `<div class="note"><b>${esc(m.tag)}</b> ${esc(m.ref)}<br><b>시장 영향</b> ${esc(m.impact)}</div>` : ''}${m || px ? '<div id="mc" class="chart sm"></div>' : ''}`,
+    () => { if (m) lwcLines($('#mc'), [{points: m.series}], {hist: !!m.bar}); else if (px) lwcLines($('#mc'), [{points: px.s}]); });
+}

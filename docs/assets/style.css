@@ -96,3 +96,9 @@ ul.clean{margin:0;padding-left:18px}ul.clean li{margin:3px 0}
 
 td.name{position:sticky;left:0;background:var(--panel);z-index:1}tbody tr:hover td.name{background:var(--panel2)}
 th:first-child{position:sticky;left:0;z-index:2}
+
+/* Macro Insight 연동 */
+.gmm{grid-template-columns:repeat(auto-fill,minmax(300px,1fr))}
+.mmc .t{font-size:12px;color:var(--sub);display:flex;justify-content:space-between;gap:6px}
+.mmc .v{font-size:20px;font-weight:700;font-family:var(--mono)}
+.mmc svg{width:100%;height:30px;display:block;margin-top:6px}

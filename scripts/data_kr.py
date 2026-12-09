@@ -42,12 +42,21 @@ def _gov(params: dict) -> tuple[list, int]:
     if not key:
         raise RuntimeError("DATA_GO_KR_KEY 없음")
     bases = [GOV_STATE["base"]] if GOV_STATE["base"] else list(GOV_BASES)
-    last = None
+    errs = []
     for base in bases:
         try:
             r = session().get(f"{base}/getStockPriceInfo", timeout=30,
                               params={"serviceKey": key, "resultType": "json", **params})
-            j = r.json()
+            try:
+                j = r.json()
+            except ValueError:   # 키 오류는 JSON 이 아닌 XML 로 옴 (예: SERVICE_KEY_IS_NOT_REGISTERED_ERROR)
+                msg = re.search(r"<(?:returnAuthMsg|errMsg|resultMsg)>([^<]+)<", r.text)
+                raise RuntimeError(f"HTTP {r.status_code} {msg.group(1) if msg else r.text[:150]}")
+            if "response" not in j:
+                raise RuntimeError(f"응답 형식 다름: {str(j)[:200]}")
+            hd = j["response"].get("header") or {}
+            if str(hd.get("resultCode", "00")) not in ("00", "0"):
+                raise RuntimeError(f"{hd.get('resultCode')} {hd.get('resultMsg')}")
             body = j["response"]["body"]
             items = (body.get("items") or {})
             items = items.get("item", []) if isinstance(items, dict) else []
@@ -56,8 +65,8 @@ def _gov(params: dict) -> tuple[list, int]:
             GOV_STATE["base"] = base
             return items, int(body.get("totalCount") or 0)
         except Exception as e:  # 키 오류·주소 변경 시 다음 주소
-            last = e
-    raise RuntimeError(f"공공데이터 시세 호출 실패: {last}")
+            errs.append(f"{base.rsplit('/', 1)[-1]} → {e}")
+    raise RuntimeError("공공데이터 시세 호출 실패: " + " | ".join(errs))
 
 
 def _gov_code(it):
@@ -87,11 +96,12 @@ def _gov_market_cap(market: str, top: int) -> list[dict]:
 
 
 def _gov_ohlcv(code: str, days: int = 450) -> pd.DataFrame | None:
+    """days 를 늘리면 장기 일봉(신호 검증용)도 받음. 한 번에 최대 3,000행."""
     from util import now_kst
     from datetime import timedelta
     end = now_kst()
     items, _ = _gov({"likeSrtnCd": code, "beginBasDt": (end - timedelta(days=days)).strftime("%Y%m%d"),
-                     "endBasDt": end.strftime("%Y%m%d"), "numOfRows": 1000, "pageNo": 1})
+                     "endBasDt": end.strftime("%Y%m%d"), "numOfRows": min(3000, int(days * 0.72) + 50), "pageNo": 1})
     recs = [(pd.to_datetime(it["basDt"], format="%Y%m%d"), num(it.get("mkp")), num(it.get("hipr")), num(it.get("lopr")),
              num(it.get("clpr")), num(it.get("trqu"))) for it in items if _gov_code(it) == code]
     if not recs:
@@ -454,3 +464,22 @@ def index_ohlcv() -> dict:
         if df is not None and len(df):
             out[key] = df
     return out
+
+
+def long_ohlcv(code: str, days: int = 2100) -> pd.DataFrame | None:
+    """신호 검증용 장기 일봉: 네이버(약 1,450봉) → 공공데이터포털 → Yahoo 5년."""
+    df = safe(lambda: _naver_ohlcv(code, 1450), None, f"장기일봉 naver {code}")
+    if (df is None or len(df) < 300) and _gov_key():
+        df = safe(lambda: _gov_ohlcv(code, days), None, f"장기일봉 공공데이터 {code}")
+    if df is None or len(df) < 300:
+        def _y():
+            import yfinance as yf
+            for suf in (".KS", ".KQ"):
+                d = yf.Ticker(code + suf).history(period="5y", auto_adjust=False)
+                if len(d) > 300:
+                    d = d.rename(columns=str.lower)[["open", "high", "low", "close", "volume"]]
+                    d.index = pd.to_datetime(d.index).tz_localize(None)
+                    return d[d["close"] > 0]
+            return None
+        df = safe(_y, None, f"장기일봉 yahoo {code}")
+    return df
