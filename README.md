@@ -27,6 +27,7 @@ quant-desk/
 4. **Settings → Secrets and variables → Actions → New repository secret**
    - `SEC_USER_AGENT` = `본인이름 본인이메일` (예: `Jehyun Lee you@mail.com`) — SEC 13F 수집에 필수 예절
    - `ECOS_API_KEY` = 한국은행 ECOS 인증키 (선택, 없으면 국고채 금리만 빠짐). ecos.bok.or.kr → 인증키 신청
+   - `FRED_API_KEY` = 미국 연준 FRED 무료 API 키 (권장). fred.stlouisfed.org 가입 → My Account → API Keys. GitHub 서버에서는 키 없이 FRED 접속이 막히는 경우가 많음
    - `DART_API_KEY` = 금융감독원 DART 오픈API 인증키 (권장, 무료). opendart.fss.or.kr → 인증키 신청. 없으면 국내 재무는 네이버로 대체
    - `ANTHROPIC_API_KEY` = (선택) AI 위원회 LLM 모드. 없으면 무료 규칙 엔진으로 동작
 5. **Actions 탭 → update-dashboard → Run workflow** 로 첫 실행 (15~30분)
@@ -84,7 +85,7 @@ cd docs && python -m http.server 8000             # http://localhost:8000
 
 - 매주 첫 실행에서 1회 계산 (`QD_BACKTEST=1` 이면 강제 실행). 기간은 최근 5년 (`QD_BT_YEARS`).
 - 각 리밸런싱 날짜에 **그날까지 접수된** 사업·분기보고서만으로 5명이 판단 → 모의매매와 같은 규칙으로 운용 → 코스피 대비 수익 곡선, 연도별 수익률, 직원별 성적표(판단 후 1년/6개월 초과수익·적중률·IC).
-- 과거공시는 `state/dart_hist/` 에 영구 캐시. 실행당 80종목(`QD_BT_FETCH`, 종목당 약 29회 호출)씩 모아 국내 350종목 전체는 약 5회 실행(2~3일) 후 완성. 20종목 이상 모이면 계산 시작.
+- 과거공시는 `state/dart_hist/` 에 영구 캐시. 실행당 40종목(`QD_BT_FETCH`, 종목당 약 29회 호출)씩 모아 국내 350종목 전체는 약 9회 실행(4~5일) 후 완성. 20종목 이상 모이면 계산 시작.
 - 한계: 유니버스가 현재 시총 상위 종목이라 생존자 편향이 있고, 정정공시 이전 원본 수치는 반영하지 못합니다. 미국은 과거 시점 재무를 무료로 받을 수 없어 국내만 지원합니다.
 
 ## 8. 알림 (메일)
@@ -136,3 +137,12 @@ claude.ai 예약 작업이 평일 08:00 KST 에 이 저장소의 `state/alerts.j
 | 유동성 | 20일 평균 거래대금 국내 30억원·미국 $2천만 미만 | 추세·가치·수급 '매수' 제외 (검증 엔진에도 동일 적용) |
 | 실적 발표 | 발표 5일 전부터 | '매수' → '관심' 강등, 'D-n' 태그. 미국=Yahoo 예정일, 국내=DART 잠정실적 공시 주기로 추정 |
 | 업종 상한 | 업종당 40% | 위원회 목표비중·모의매매·백테스트. 국내 업종은 네이버 업종 분류(월 1회 갱신) |
+
+## 15. 데이터 출처 대체 순서 (막히면 자동 전환)
+
+- 국내 종목 목록: 네이버 PC → 네이버 모바일 API → KRX → 마지막 성공 캐시
+- 국내 일봉: 네이버 차트 → Yahoo(.KS/.KQ) 일괄
+- 국내 수급: 네이버 PC → 네이버 모바일 API
+- 국내 PER·ROE: 종목 목록에 없으면 DART 재무(TTM EPS·지배주주 ROE·BPS)로 계산
+- 미국 금리: FRED API(키) → FRED CSV → Yahoo(^TNX·^TYX·^FVX·^IRX). FRED 가 2회 연속 실패하면 나머지는 건너뜀
+- 실행 결과·오류·경고는 매번 `state/last_run.json` 에 기록

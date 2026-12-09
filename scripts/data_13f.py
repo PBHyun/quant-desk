@@ -16,7 +16,12 @@ def _sec():
 
 
 def _filings(cik: str, n=2) -> list[dict]:
-    j = _sec().get(f"https://data.sec.gov/submissions/CIK{cik}.json", timeout=30).json()
+    r = _sec().get(f"https://data.sec.gov/submissions/CIK{cik}.json", timeout=30)
+    if r.status_code != 200 or not r.text.lstrip().startswith("{"):
+        ua = C.SEC_USER_AGENT
+        raise ValueError(f"SEC 응답 HTTP {r.status_code} ({r.text[:60]!r}) — User-Agent '{ua[:40]}' 확인 필요"
+                         + (" (기본값 사용 중: GitHub Secrets 에 SEC_USER_AGENT 등록)" if "example.com" in ua else ""))
+    j = r.json()
     r = j["filings"]["recent"]
     out = []
     for form, acc, rep, fd in zip(r["form"], r["accessionNumber"], r["reportDate"], r["filingDate"]):

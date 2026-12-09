@@ -15,14 +15,21 @@ FUND_CACHE = os.path.join(C.STATE_DIR, "us_fundamentals.json")
 
 def _wiki_table(url: str, sym_cols=("Symbol", "Ticker")) -> pd.DataFrame:
     html = session().get(url, timeout=30).text
-    for t in pd.read_html(io.StringIO(html)):
-        sym = next((c for c in sym_cols if c in t.columns), None)
-        if sym and len(t) > 90:
-            name = next((c for c in ("Security", "Company") if c in t.columns), None)
-            sec = next((c for c in ("GICS Sector", "GICS sector") if c in t.columns), None)
-            return pd.DataFrame({"code": t[sym].astype(str).str.replace(".", "-", regex=False),
-                                 "name": t[name] if name else t[sym],
-                                 "sector": t[sec] if sec else ""})
+    for tb in pd.read_html(io.StringIO(html)):
+        if isinstance(tb.columns, pd.MultiIndex):
+            tb.columns = [" ".join(str(x) for x in c if "Unnamed" not in str(x)).strip() for c in tb.columns]
+        cols = {str(c).strip(): c for c in tb.columns}
+        sym = next((cols[c] for c in cols if c in sym_cols or c.split(" ")[0] in sym_cols), None)
+        if sym is None or len(tb) < 80:
+            continue
+        name = next((cols[c] for c in cols if c.startswith(("Security", "Company"))), None)
+        sec = next((cols[c] for c in cols if c.lower().startswith("gics sector")), None)
+        codes = tb[sym].astype(str).str.strip()
+        if codes.str.len().median() > 6:   # 티커 열이 아닌 표
+            continue
+        return pd.DataFrame({"code": codes.str.replace(".", "-", regex=False),
+                             "name": tb[name] if name is not None else codes,
+                             "sector": tb[sec] if sec is not None else ""})
     raise ValueError("table not found")
 
 

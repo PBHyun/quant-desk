@@ -30,9 +30,17 @@ def _yahoo_closes(tickers: list[str], period="3y") -> dict[str, pd.Series]:
 
 
 def _fred(series_id: str, start: str) -> pd.Series:
-    s = session()
-    r = s.get("https://fred.stlouisfed.org/graph/fredgraph.csv",
-              params={"id": series_id, "cosd": start}, timeout=30)
+    """FRED_API_KEY 가 있으면 공식 API(클라우드 서버에서도 안정), 없으면 CSV 다운로드 (GitHub 서버에서 막히는 경우가 많음)."""
+    import requests
+    key = os.environ.get("FRED_API_KEY")
+    if key:
+        j = requests.get("https://api.stlouisfed.org/fred/series/observations", timeout=15, params={
+            "series_id": series_id, "api_key": key, "file_type": "json", "observation_start": start}).json()
+        obs = j["observations"]
+        s = pd.Series([num(o["value"]) for o in obs], index=pd.to_datetime([o["date"] for o in obs]), name=series_id)
+        return s.dropna()
+    r = requests.get("https://fred.stlouisfed.org/graph/fredgraph.csv", params={"id": series_id, "cosd": start},
+                     timeout=12, headers={"User-Agent": "Mozilla/5.0"})
     r.raise_for_status()
     df = pd.read_csv(io.StringIO(r.text))
     df.columns = ["date", "v"]
@@ -120,11 +128,35 @@ def collect() -> tuple[dict, dict]:
         _, name, group, unit = C.YF_MACRO[k]
         cards[k] = describe(k, s, name, group, unit, "Yahoo Finance")
 
+    fred_fail = 0
     for k, (sid, name, group, unit) in C.FRED_SERIES.items():
+        if fred_fail >= 2:  # 연속 실패 = 접속 차단 → 나머지는 건너뜀 (재시도로 수십 분 낭비 방지)
+            continue
         s = safe(lambda sid=sid: _fred(sid, start), None, f"FRED {sid}")
         if s is not None and len(s):
             raw[k] = s
             cards[k] = describe(k, s, name, group, unit, "FRED")
+            fred_fail = 0
+        else:
+            fred_fail += 1
+    if fred_fail >= 2:
+        log.warning("FRED 접속 불가 → 금리는 Yahoo 대체값 사용. GitHub Secrets 에 FRED_API_KEY 를 넣으면 해결됩니다")
+    # Yahoo 대체: 국채 금리 (FRED 가 없을 때)
+    alt = safe(lambda: _yahoo_closes(["^TNX", "^TYX", "^FVX", "^IRX"]), {}, "yahoo 금리")
+    def _y(t):
+        s = alt.get(t)
+        if s is None or not len(s):
+            return None
+        return s / 10 if s.tail(20).median() > 20 else s   # 일부 기간 ×10 표기 보정
+    for key, tk, name in (("UST10Y", "^TNX", "美 국채 10년"), ("UST30Y", "^TYX", "美 국채 30년"), ("UST5Y", "^FVX", "美 국채 5년"),
+                          ("UST3M", "^IRX", "美 국채 3개월")):
+        if key not in raw and _y(tk) is not None:
+            raw[key] = _y(tk)
+            cards[key] = describe(key, raw[key], name, "금리", "%", "Yahoo Finance")
+    if "T10Y3M" not in raw and "UST10Y" in raw and "UST3M" in raw:
+        sp = (raw["UST10Y"] - raw["UST3M"]).dropna()
+        raw["T10Y3M"] = sp
+        cards["T10Y3M"] = describe("T10Y3M", sp, "장단기차(10Y-3M)", "금리", "%p", "Yahoo 계산")
 
     key = os.environ.get("ECOS_API_KEY")
     if key:

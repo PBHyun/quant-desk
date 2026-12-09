@@ -177,7 +177,7 @@ def next_earnings(codes: list[str], cmap: dict) -> dict:
     cache = read_json(path, {}) or {}
     today = now_kst().date()
     s = session()
-    todo = [c for c in codes if c in cmap and (c not in cache or cache[c].get("ts", "") < (today - timedelta(days=30)).isoformat())][:150]
+    todo = [c for c in codes if c in cmap and (c not in cache or cache[c].get("ts", "") < (today - timedelta(days=30)).isoformat())][:80]
     for c in todo:
         try:
             j = s.get(f"{API}/list.json", timeout=20, params={

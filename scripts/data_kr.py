@@ -4,6 +4,7 @@ import re
 import time
 from concurrent.futures import ThreadPoolExecutor
 
+import numpy as np
 import pandas as pd
 from bs4 import BeautifulSoup
 
@@ -28,6 +29,9 @@ def _market_sum_page(sosok: int, page: int) -> list[dict]:
     r.encoding = "euc-kr"
     soup = BeautifulSoup(r.text, "lxml")
     table = soup.select_one("table.type_2")
+    if table is None:
+        title = soup.title.get_text(strip=True) if soup.title else ""
+        raise ValueError(f"시총 표 없음 (HTTP {r.status_code}, {len(r.text)}자, 제목 '{title[:40]}', 최종URL {r.url[:80]})")
     headers = [th.get_text(strip=True) for th in table.select("thead th")]
     out = []
     for tr in table.select("tbody tr"):
@@ -47,8 +51,54 @@ def _market_sum_page(sosok: int, page: int) -> list[dict]:
     return out
 
 
+def _mobile_market_value(market: str, top: int) -> list[dict]:
+    """네이버 모바일 API (PC 페이지가 막힐 때 대체). 필드명이 바뀔 수 있어 방어적으로 읽음."""
+    s = session()
+    out, page = [], 1
+    while len(out) < top * 1.3 and page <= 10:
+        j = s.get(f"https://m.stock.naver.com/api/stocks/marketValue/{market}", params={"page": page, "pageSize": 100},
+                  headers={"Referer": "https://m.stock.naver.com/"}, timeout=20).json()
+        items = j.get("stocks") or j.get("result") or []
+        if not items:
+            break
+        for it in items:
+            code = (it.get("itemCode") or it.get("reutersCode") or "")[:6]
+            if it.get("stockEndType") not in (None, "stock") or not code:
+                continue
+            out.append({"code": code, "name": it.get("stockName") or it.get("itemName") or code,
+                        "market": "KOSPI" if market == "KOSPI" else "KOSDAQ", "price": num(it.get("closePrice")),
+                        "chg_pct": num(it.get("fluctuationsRatio")) / 100, "mcap": num(it.get("marketValue")) * 1e8,
+                        "foreign_ratio": num(it.get("foreignRate") or it.get("foreignerRate")), "volume": num(it.get("accumulatedTradingVolume")),
+                        "per": num(it.get("per")), "roe": num(it.get("roe"))})
+        page += 1
+        time.sleep(0.2)
+    return out
+
+
+def _krx_market_cap(market: str) -> list[dict]:
+    """KRX 정보데이터시스템 (로그인 요구로 막힐 수 있음 — 확실하지 않음)."""
+    from util import now_kst
+    s = session()
+    s.headers.update({"Referer": "http://data.krx.co.kr/contents/MDC/MDI/mdiLoader/index.cmd"})
+    for back in range(0, 7):
+        day = (now_kst() - pd.Timedelta(days=back)).strftime("%Y%m%d")
+        j = s.post("http://data.krx.co.kr/comm/bldAttendant/getJsonData.cmd", timeout=20, data={
+            "bld": "dbms/MDC/STAT/standard/MDCSTAT01501", "locale": "ko_KR", "mktId": "STK" if market == "KOSPI" else "KSQ",
+            "trdDd": day, "share": "1", "money": "1", "csvxls_isNo": "false"}).json()
+        rows = j.get("OutBlock_1") or []
+        if rows:
+            return [{"code": r["ISU_SRT_CD"], "name": r["ISU_ABBRV"], "market": market, "price": num(r.get("TDD_CLSPRC")),
+                     "chg_pct": num(r.get("FLUC_RT")) / 100, "mcap": num(r.get("MKTCAP")), "foreign_ratio": None,
+                     "volume": num(r.get("ACC_TRDVOL")), "per": None, "roe": None} for r in rows]
+    return []
+
+
 def universe() -> pd.DataFrame:
-    rows = []
+    """국내 유니버스: 네이버 PC → 네이버 모바일 API → KRX → 마지막 성공 캐시 순으로 시도."""
+    import os
+    from util import read_json, write_json
+    cache_path = os.path.join(C.STATE_DIR, "kr_universe.json")
+    rows, source = [], None
     for sosok, top in ((0, C.KR_TOP_KOSPI), (1, C.KR_TOP_KOSDAQ)):
         got, page = [], 1
         while len(got) < top and page <= 40:
@@ -59,10 +109,32 @@ def universe() -> pd.DataFrame:
             page += 1
             time.sleep(0.2)
         rows += got[:top]
-    df = pd.DataFrame(rows).drop_duplicates("code")
-    # PBR ≈ PER × ROE (BPS = EPS / ROE)
-    df["pbr"] = df["per"] * df["roe"] / 100
-    log.info("국내 유니버스 %d 종목", len(df))
+    if rows:
+        source = "네이버 PC"
+    else:
+        for name, fn in (("네이버 모바일", _mobile_market_value), ("KRX", lambda m, top: _krx_market_cap(m))):
+            for mk, top in (("KOSPI", C.KR_TOP_KOSPI), ("KOSDAQ", C.KR_TOP_KOSDAQ)):
+                got = safe(lambda: fn(mk, top), [], f"{name} 시총 {mk}") or []
+                got = sorted([g for g in got if _is_common_stock(g["name"], g["code"]) and g["mcap"] == g["mcap"]],
+                             key=lambda g: -g["mcap"])
+                rows += got[:top]
+            if rows:
+                source = name
+                break
+    if rows:
+        df = pd.DataFrame(rows).drop_duplicates("code")
+        write_json(cache_path, df.to_dict("records"))
+    else:
+        cached = read_json(cache_path, []) or []
+        df, source = pd.DataFrame(cached), "캐시"
+        if df.empty:
+            log.warning("국내 유니버스 확보 실패 (네이버·KRX 모두 응답 없음)")
+            return pd.DataFrame(columns=["code", "name", "market", "price", "chg_pct", "mcap", "foreign_ratio", "volume", "per", "roe", "pbr"])
+    for col in ("per", "roe", "foreign_ratio"):
+        if col not in df:
+            df[col] = np.nan
+    df["pbr"] = df["per"] * df["roe"] / 100     # PBR ≈ PER × ROE (BPS = EPS / ROE)
+    log.info("국내 유니버스 %d 종목 (출처: %s)", len(df), source)
     return df
 
 
@@ -116,6 +188,26 @@ def _flows_page(code: str, page: int) -> list[dict]:
     return out
 
 
+def _flows_mobile(code: str, size: int = 60) -> list[dict]:
+    """네이버 모바일 투자자별 매매동향 (PC 페이지 차단 시 대체, 필드명 방어적으로 읽음)."""
+    j = session().get(f"https://m.stock.naver.com/api/stock/{code}/trend", params={"pageSize": size},
+                      headers={"Referer": "https://m.stock.naver.com/"}, timeout=20).json()
+    items = j if isinstance(j, list) else (j.get("result") or j.get("trends") or [])
+    out = []
+    for it in items:
+        d = str(it.get("bizdate") or it.get("localTradedAt") or "")[:10].replace("-", "")
+        if len(d) != 8:
+            continue
+        out.append({"date": pd.to_datetime(d, format="%Y%m%d"), "close": num(it.get("closePrice")),
+                    "volume": num(it.get("accumulatedTradingVolume")), "inst": num(it.get("organPureBuyQuant")),
+                    "foreign": num(it.get("foreignerPureBuyQuant")), "foreign_hold": None,
+                    "foreign_ratio": num(it.get("foreignerHoldRatio"))})
+    return out
+
+
+FLOW_MODE = {"mode": None}
+
+
 def flows_one(code: str) -> pd.DataFrame | None:
     """외국인·기관 순매매 이력: state/flows/{code}.json 에 누적 (최초 약 1년, 이후 최근 1~2페이지만 갱신)."""
     import os
@@ -124,12 +216,18 @@ def flows_one(code: str) -> pd.DataFrame | None:
     cached = read_json(path, None)
     pages = C.KR_FLOW_PAGES if cached else C.KR_FLOW_HIST_PAGES
     rows = []
-    for p in range(1, pages + 1):
-        got = safe(lambda: _flows_page(code, p), [], f"naver 수급 {code}")
-        if not got:
-            break
-        rows += got
-        time.sleep(0.1)
+    if FLOW_MODE["mode"] != "mobile":
+        for p in range(1, pages + 1):
+            got = safe(lambda: _flows_page(code, p), [], f"naver 수급 {code}")
+            if not got:
+                break
+            rows += got
+            time.sleep(0.1)
+    if not rows:
+        rows = safe(lambda: _flows_mobile(code, 60 if cached else 240), [], f"naver 모바일 수급 {code}") or []
+        if rows and FLOW_MODE["mode"] is None:
+            FLOW_MODE["mode"] = "mobile"
+            log.warning("네이버 PC 수급 페이지 접근 불가 → 모바일 API 사용")
     old = pd.DataFrame(cached) if cached else pd.DataFrame()
     if not old.empty:
         old["date"] = pd.to_datetime(old["date"])
@@ -172,17 +270,48 @@ def sectors() -> dict:
     return cache
 
 
+def _yahoo_batch(uni: pd.DataFrame) -> dict:
+    import yfinance as yf
+    tick = {(f"{c}.KS" if m == "KOSPI" else f"{c}.KQ"): c for c, m in zip(uni["code"], uni["market"])}
+    out = {}
+    keys = list(tick)
+    for i in range(0, len(keys), 100):
+        chunk = keys[i:i + 100]
+        df = safe(lambda: yf.download(chunk, period="2y", interval="1d", auto_adjust=False, group_by="ticker",
+                                      threads=True, progress=False), None, "yahoo 국내 일봉")
+        if df is None:
+            continue
+        for tk in chunk:
+            try:
+                d = df[tk].rename(columns=str.lower)[["open", "high", "low", "close", "volume"]].dropna()
+                d.index = pd.to_datetime(d.index).tz_localize(None)
+                d = d[d["close"] > 0]
+                if len(d) >= 60:
+                    out[tick[tk]] = d
+            except Exception:
+                pass
+        time.sleep(1)
+    return out
+
+
 def bulk(uni: pd.DataFrame, with_flows=True) -> tuple[dict, dict]:
     prices, flows = {}, {}
+    recs = uni.to_dict("records")
+    # 네이버 일봉 접근 가능 여부를 앞 3종목으로 확인 → 막혀 있으면 Yahoo 일괄 다운로드
+    probe = [safe(lambda r=r: _naver_ohlcv(r["code"]), None, f"naver 일봉 {r['code']}") for r in recs[:3]]
+    naver_ok = any(p is not None and len(p) >= 60 for p in probe)
+    if not naver_ok:
+        log.warning("네이버 일봉 접근 불가 → Yahoo(.KS/.KQ) 일괄 다운로드로 대체")
+        prices = _yahoo_batch(uni)
 
     def job(row):
         code, mkt = row["code"], row["market"]
-        p = ohlcv_one(code, mkt)
+        p = (ohlcv_one(code, mkt) if naver_ok else None)
         f = flows_one(code) if with_flows else None
         return code, p, f
 
     with ThreadPoolExecutor(C.MAX_WORKERS) as ex:
-        for code, p, f in ex.map(job, uni.to_dict("records")):
+        for code, p, f in ex.map(job, recs):
             if p is not None:
                 prices[code] = p
             if f is not None:

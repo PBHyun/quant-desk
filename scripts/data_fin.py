@@ -17,7 +17,7 @@ from util import log, now_kst, num, read_json, safe, session, write_json
 FIELDS = ["period", "revenue", "gross_margin", "op_margin", "net_margin", "roe", "de", "current_ratio",
           "rev_growth", "eps", "bvps", "fcfps", "dps"]
 MAX_AGE_DAYS = 7
-REFRESH_PER_RUN = {"US": 200, "KR": 400}
+REFRESH_PER_RUN = {"US": 200, "KR": 150}   # 첫 실행 시간 제한 대비, 며칠에 걸쳐 나눠 채움
 
 
 def _v(x):

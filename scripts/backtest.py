@@ -23,7 +23,7 @@ from util import log, now_kst, read_json, safe, write_json
 
 HIST_DIR = os.path.join(C.STATE_DIR, "dart_hist")
 YEARS_BACK = int(os.environ.get("QD_BT_YEARS", 5))
-FETCH_PER_RUN = int(os.environ.get("QD_BT_FETCH", 80))
+FETCH_PER_RUN = int(os.environ.get("QD_BT_FETCH", 40))
 CAPITAL = 100_000_000
 STOP_DD = 0.20
 HORIZON = {"buffett": 252, "munger": 252, "graham": 252, "lynch": 252, "druckenmiller": 126}

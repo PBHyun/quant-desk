@@ -85,13 +85,15 @@ def _nav(f: dict, px: dict) -> float:
 
 
 def run(com_rows: list[dict], prices: dict, bench: dict, today: str, iso_week: str, bars: dict | None = None,
-        sector_of: dict | None = None) -> dict:
+        sector_of: dict | None = None, skip_markets: tuple = ()) -> dict:
     """prices: {(mk, code): 종가}, bars: {(mk, code): (최신 봉 날짜, 시가)}, bench: {mk: 지수}"""
     bars = bars or {}
     st = read_json(STATE, {}) or {}
     prev, ok, n_ledger = _ledger_tail()
     new_recs, alerts = [], []
     for mk in ("KR", "US"):
+        if mk in skip_markets:   # 데이터가 부족한 시장은 이번 회차 건드리지 않음 (보유 유지)
+            continue
         px = {c: p for (m, c), p in prices.items() if m == mk}
         mkt_date = max((b[0] for (m, _), b in bars.items() if m == mk), default=None)
         rows = [r for r in com_rows if r["market"] == mk and r["code"] in px]

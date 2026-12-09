@@ -41,11 +41,14 @@ def _candidates(strategy: str, market: str, dfs: dict, flows: dict | None, rs: p
             fr = flow.frame_kr(df, fl)
         else:
             fr = flow.frame_us(df, rss)
+        B = fr.attrs["B"]
         fr = fr.iloc[WARMUP:]
-        cand = fr[fr["candidate"] & (fr["sell"] < SELL_MAX[strategy])]
-        for d, r in cand.iterrows():
+        mask = fr["candidate"] & (fr["sell"] < SELL_MAX[strategy])
+        cand = fr[mask]
+        parts = B.loc[cand.index]
+        for (d, r), (_, pr) in zip(cand.iterrows(), parts.iterrows()):
             out.append({"code": code, "date": d, "buy": float(r["buy"]), "entry": float(r["entry"]), "stop": float(r["stop"]),
-                        "target": float(r["target"]), "entry_type": r["entry_type"]})
+                        "target": float(r["target"]), "entry_type": r["entry_type"], "parts": pr.to_dict()})
     return out
 
 
@@ -60,7 +63,7 @@ def _evaluate(strategy: str, market: str, cands: list[dict], dfs: dict) -> list[
         fill = e["fill_px"]
         ret = e["ret"] - COST[market]
         risk = (fill - cd["stop"]) / fill if fill > cd["stop"] else np.nan
-        res.append({"code": cd["code"], "date": cd["date"], "buy": cd["buy"], "ret": ret,
+        res.append({"parts": cd.get("parts", {}), "code": cd["code"], "date": cd["date"], "buy": cd["buy"], "ret": ret,
                     "r": ret / risk if risk and risk == risk else np.nan, "status": e["status"],
                     "closed": pd.Timestamp(e["closed"]), "days": (pd.Timestamp(e["closed"]) - pd.Timestamp(e["filled"])).days})
     return res
@@ -121,6 +124,23 @@ def run_strategy(strategy: str, market: str, dfs: dict, flows: dict | None = Non
     buckets = []
     for lo, hi in ((50, 60), (60, 70), (70, 80), (80, 90), (90, 101)):
         buckets.append({"range": f"{lo}~{min(hi, 100)}", **_stats([t for t in trades if lo <= t["buy"] < hi])})
+    # 구성요소별 기여도: 각 점수 항목이 실제 성과(R)와 같은 방향으로 움직이는가 (앞 60% / 뒤 40%)
+    from strategies.committee import spearman
+    parts_rep = []
+    names = list(trades[0]["parts"].keys()) if trades and trades[0].get("parts") else []
+    for nm_ in names:
+        row = {"part": nm_}
+        for lab, sub in (("is", [x for x in trades if x["date"] < split]), ("oos", [x for x in trades if x["date"] >= split])):
+            sub = [x for x in sub if x["r"] == x["r"]]
+            v = np.array([x["parts"].get(nm_, 0) for x in sub], float)
+            r_ = np.array([x["r"] for x in sub], float)
+            row[f"ic_{lab}"] = spearman(v, r_) if len(sub) > 50 else None
+            if len(v) and v.max() > v.min():
+                hi = r_[v >= np.percentile(v, 70)]
+                lo = r_[v <= np.percentile(v, 30)]
+                row[f"hi_{lab}"] = float(hi.mean()) if len(hi) else None
+                row[f"lo_{lab}"] = float(lo.mean()) if len(lo) else None
+        parts_rep.append(row)
     years = []
     tk_live = _dedupe(trades, best["cut"] if apply else default)
     for y in sorted({t["date"].year for t in tk_live}):
@@ -129,7 +149,7 @@ def run_strategy(strategy: str, market: str, dfs: dict, flows: dict | None = Non
              best and best["cut"], apply, time.time() - t0)
     return {"strategy": strategy, "market": market, "start": dates[0].strftime("%Y-%m-%d"), "end": dates[-1].strftime("%Y-%m-%d"),
             "split": split.strftime("%Y-%m-%d"), "n_stocks": len(dfs), "n_candidates": len(cands), "n_trades": len(trades),
-            "sweep": sweep, "buckets": buckets, "years": years, "default_cut": default,
+            "sweep": sweep, "buckets": buckets, "years": years, "parts": parts_rep, "default_cut": default,
             "best_cut": best["cut"] if best else None, "apply": apply, "live_cut": best["cut"] if apply else default,
             "cost": COST[market]}
 

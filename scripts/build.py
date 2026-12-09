@@ -167,6 +167,17 @@ def build():
     for c in ctxs:
         df = c["df"]
         c["price"] = float(df["close"].iloc[-1])
+        f = c["fund"]
+        per_hist = (d.get("fin") or {}).get((c["market"], c["code"]))
+        if c["market"] == "KR" and per_hist and (f.get("per") is None or f.get("roe") is None):
+            p0 = per_hist[0]
+            eps, bps = _f(p0.get("eps")), _f(p0.get("bvps"))
+            if f.get("per") is None and eps and eps > 0:
+                f["per"] = c["price"] / eps
+            if f.get("roe") is None and _f(p0.get("roe")) is not None:
+                f["roe"] = _f(p0.get("roe")) * 100
+            if bps and bps > 0:
+                f["pbr"] = c["price"] / bps
         c["chg1d"] = float(df["close"].iloc[-1] / df["close"].iloc[-2] - 1)
         c["r3m"], c["r6m"], c["r12m"] = ret(df["close"], 63), ret(df["close"], 126), ret(df["close"], 250)
     for mk in ("KR", "US"):
@@ -320,14 +331,14 @@ def build():
         "llm": bool(os.environ.get("ANTHROPIC_API_KEY")) and d["mode"] == "LIVE"})
 
     # ---------- 위원회 모의매매 ----------
-    if (d["mode"] == "LIVE" or os.environ.get("QD_PAPER_DEMO")) and not degraded:
+    if (d["mode"] == "LIVE" or os.environ.get("QD_PAPER_DEMO")) and len(degraded) < 2:
         import paper
         iso = t0.isocalendar()
         bench = {mk: float(raw[k].dropna().iloc[-1]) for mk, k in (("KR", "KOSPI"), ("US", "SPX")) if raw.get(k) is not None}
         bars_now = {(c["market"], c["code"]): (c["df"].index[-1].strftime("%Y-%m-%d"), float(c["df"]["open"].iloc[-1])) for c in ctxs}
         pp = safe(lambda: paper.run(com_rows, {(c["market"], c["code"]): c["price"] for c in ctxs}, bench,
                                     t0.strftime("%Y-%m-%d"), f"{iso[0]}-W{iso[1]:02d}", bars_now,
-                                    {(c["market"], c["code"]): c["sector"] for c in ctxs}), None, "모의매매")
+                                    {(c["market"], c["code"]): c["sector"] for c in ctxs}, tuple(degraded)), None, "모의매매")
         if pp:
             import notify
             new_alerts = pp.pop("alerts", [])
@@ -341,6 +352,11 @@ def build():
     sg_state = os.path.join(C.STATE_DIR, "sigtest_result.json")
     weekly_due = os.environ.get("QD_BACKTEST") == "1" or (
         d["mode"] == "LIVE" and (read_json(sg_state, {}) or {}).get("week") != wk)
+    elapsed = (now_kst() - t0).total_seconds() / 60
+    if weekly_due and elapsed > 45 and os.environ.get("QD_BACKTEST") != "1":
+        # 첫 실행처럼 수집이 오래 걸린 회차는 주간 검증을 다음 실행으로 미뤄 90분 제한 안에 끝내고 캐시부터 저장
+        log.warning("수집에 %.0f분 소요 → 주간 신호검증·백테스트는 다음 실행으로 연기", elapsed)
+        weekly_due = False
     if weekly_due:
         import backtest
         import sigtest
