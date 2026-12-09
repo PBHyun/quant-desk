@@ -60,17 +60,60 @@ def _cagr(new, old, n):
     return (new / old) ** (1 / n) - 1
 
 
+def _mgap(a, b):
+    """두 기간 끝(YYYY-MM) 사이 개월 수 (a 가 더 최근)."""
+    try:
+        return (int(a[:4]) - int(b[:4])) * 12 + int(a[5:7]) - int(b[5:7])
+    except Exception:
+        return 12
+
+
+def _dedupe(periods):
+    """기간 간격이 6개월 미만이면(예: TTM 2026.12 vs 결산 2026.09, 또는 결산 직후 같은 시점) 최신 것만 남긴다.
+    3개월 간격 비교를 연율화하면 잡음이 4배로 커져 '가짜 가속·감속'이 생기기 때문."""
+    out = []
+    for p in periods:
+        if out and out[-1].get("end") and p.get("end") and _mgap(out[-1]["end"], p["end"]) < 6:
+            continue
+        out.append(p)
+    return out
+
+
+def _g(new, old, months):
+    """연율 성장률. 간격이 12개월이 아니어도(TTM↔연간) 비교 가능하게."""
+    if new is None or old is None or old <= 0 or new <= 0 or months < 3:
+        return None
+    return (new / old) ** (12 / months) - 1
+
+
+def _known_all_pos(xs, need=3):
+    """값이 3개 이상 있을 때만 '전 기간 +' 판정. 비어 있는 값은 적자로 보지 않는다 (None = 판단 불가)."""
+    k = [x for x in xs if x is not None]
+    return all(x > 0 for x in k) if len(k) >= need else None
+
+
 def snapshot(periods: list[dict], price: float, market: str, is_fin: bool = False) -> dict:
-    p = periods
+    p = _dedupe(periods)
+    ends = [q.get("end") for q in p]
+    gap = lambda i, j: _mgap(ends[i], ends[j]) if ends[i] and ends[j] else 12 * (j - i)
     eps, bvps, roe, opm = _vals(p, "eps"), _vals(p, "bvps"), _vals(p, "roe"), _vals(p, "op_margin")
-    de, rg, fcf, gm = _vals(p, "de"), _vals(p, "rev_growth"), _vals(p, "fcfps"), _vals(p, "gross_margin")
-    n = len(p) - 1
+    de, fcf, gm = _vals(p, "de"), _vals(p, "fcfps"), _vals(p, "gross_margin")
+    rv = _vals(p, "revenue")
+    # 매출 성장률은 중복 제거 후 다시 계산 (간격 기준 연율)
+    rg = [(_g(rv[k], rv[k + 1], gap(k, k + 1)) if k + 1 < len(rv) else None) for k in range(len(rv))]
+    nde = next((x for x in _vals(p, "net_debt_ebitda") if x is not None), None)
+    last = len(p) - 1
     e0 = eps[0] if eps else None
+    years = gap(0, last) / 12 if last > 0 else 0
+    # 주당 FCF 성장 (자사주 매입 기업은 BPS 가 줄어 품질을 과소평가하므로 대체 지표로 사용)
+    fi = [i for i, x in enumerate(fcf) if x is not None and x > 0]
+    fcf_cagr = _g(fcf[fi[0]], fcf[fi[-1]], gap(fi[0], fi[-1])) if len(fi) >= 2 and gap(fi[0], fi[-1]) >= 12 else None
     s = {
         "market": market, "n": len(p), "price": price,
+        "e0_missing": e0 is None,
         "pe": price / e0 if e0 and e0 > 0 else None,
         "pb": price / bvps[0] if bvps and bvps[0] and bvps[0] > 0 else None,
-        "eps": eps, "roe": roe, "opm": opm, "de": de, "rg": rg, "fcf": fcf, "gm": gm,
+        "eps": eps, "roe": roe, "opm": opm, "de": de, "rg": rg, "fcf": fcf, "gm": gm, "nde": nde,
         "roe_avg": _avg(roe), "roe_min": min([x for x in roe if x is not None], default=None),
         "opm_trend": (opm[0] - opm[-1]) if opm and opm[0] is not None and opm[-1] is not None else None,
         "opm_recent": (opm[0] - opm[1]) if len(opm) > 1 and opm[0] is not None and opm[1] is not None else None,
@@ -78,28 +121,46 @@ def snapshot(periods: list[dict], price: float, market: str, is_fin: bool = Fals
         "de0": de[0] if de else None,
         "de_trend": (de[0] - de[-1]) if de and de[0] is not None and de[-1] is not None else None,
         "cr0": _f(p[0].get("current_ratio")),
-        "bvps_cagr": _cagr(bvps[0], bvps[-1], n) if bvps else None,
-        "eps_cagr": _cagr(eps[0], eps[-1], n) if eps else None,
-        "eps_yoy": (eps[0] / eps[1] - 1) if len(eps) > 1 and eps[0] is not None and eps[1] and eps[1] > 0 else None,
-        "eps_yoy_prev": (eps[1] / eps[2] - 1) if len(eps) > 2 and eps[1] is not None and eps[2] and eps[2] > 0 else None,
-        "eps_all_pos": all(x is not None and x > 0 for x in eps),
+        "bvps_cagr": _g(bvps[0], bvps[-1], gap(0, last)) if bvps and last else None,
+        "fcf_cagr": fcf_cagr,
+        "eps_cagr": _g(eps[0], eps[-1], gap(0, last)) if eps and last else None,
+        "eps_yoy": _g(eps[0], eps[1], gap(0, 1)) if len(eps) > 1 else None,
+        "eps_yoy_prev": _g(eps[1], eps[2], gap(1, 2)) if len(eps) > 2 else None,
+        "eps_all_pos": _known_all_pos(eps),
         "eps_any_neg": any(x is not None and x <= 0 for x in eps),
-        "fcf_all_pos": (all(x is not None and x > 0 for x in fcf) if any(x is not None for x in fcf) else None),
+        "eps_known": sum(x is not None for x in eps),
+        "fcf_all_pos": _known_all_pos(fcf),
         "rg0": rg[0] if rg else None,
         "rg_old": _avg(rg[1:]) if len(rg) > 1 else None,
+        "years": years,
         # 국내 '부채비율'은 총부채/자본, 미국 D/E 는 총차입금/자본 → 기준을 다르게
         "lev_ok": 0.5 if market == "US" else 1.0, "lev_bad": 1.5 if market == "US" else 2.0,
         # 미국·DART 는 유동비율, 네이버 폴백은 당좌비율 → 기준 완화
-        "cr_ok": 1.5 if market == "US" or p[0].get("source") == "DART" else 1.0,
+        "cr_ok": 1.0 if market == "US" else (1.5 if p[0].get("source") == "DART" else 1.0),
         "source": p[0].get("source", "Yahoo" if market == "US" else "네이버"),
+        "eps_est": any(q.get("eps_est") for q in p),
     }
     if is_fin:  # 은행·보험·증권은 부채가 영업자산 → 부채·유동성 기준 제외
-        s.update(de0=None, de_trend=None, cr0=None)
+        s.update(de0=None, de_trend=None, cr0=None, nde=None)
     s["is_fin"] = is_fin
     swings = [abs(eps[i] / eps[i + 1] - 1) for i in range(len(eps) - 1)
               if eps[i] is not None and eps[i + 1] and eps[i + 1] > 0]
     s["eps_max_swing"] = max(swings) if swings else None
+    # 레버리지 판정: 순차입금/EBITDA 가 있으면 그것으로 (자사주로 자본이 줄어든 회사의 D/E 왜곡 방지)
+    if s["nde"] is not None:
+        s["lev_txt"] = f"순차입금/EBITDA {s['nde']:.1f}배"
+        s["lev_good"], s["lev_terrible"] = s["nde"] <= 2.0, s["nde"] > 3.5
+    elif s["de0"] is not None:
+        s["lev_txt"] = f"{s['de0']:.2f}배"
+        s["lev_good"], s["lev_terrible"] = s["de0"] <= s["lev_ok"], s["de0"] > s["lev_bad"]
+    else:
+        s["lev_txt"], s["lev_good"], s["lev_terrible"] = "-", None, False
     return s
+
+
+def _abstain(reason):
+    return {"signal": "neutral", "label": "기권", "confidence": 0, "value": 0.0, "hold_value": 0.0, "kind": None,
+            "reasons": [reason], "flips": ["자료가 채워지면 판단"], "checks": [], "abstained": True}
 
 
 def pct(x, d=0):
@@ -110,10 +171,14 @@ def pp(x):
     return "-" if x is None else f"{x * 100:.1f}%"
 
 
-def _out(signal, conf, reasons, flips, checks):
+def _out(signal, conf, reasons, flips, checks, kind=None):
+    """kind: 약세의 성격 — 'price'(좋은 회사지만 지금 가격이 비쌈: 신규 매수만 보류) / 'fund'(펀더멘털 훼손: 보유도 매도)."""
     conf = float(np.clip(conf, 5, 98))
-    return {"signal": signal, "label": LABEL[signal], "confidence": round(conf),
-            "value": SIGN[signal] * conf / 100, "reasons": reasons, "flips": flips, "checks": checks, "abstained": False}
+    v = SIGN[signal] * conf / 100
+    label = "비쌈" if signal == "bearish" and kind == "price" else LABEL[signal]
+    return {"signal": signal, "label": label, "confidence": round(conf), "kind": kind if signal == "bearish" else None,
+            "value": v, "hold_value": 0.0 if (signal == "bearish" and kind == "price") else v,
+            "reasons": reasons, "flips": flips, "checks": checks, "abstained": False}
 
 
 def _chk(label, ok, value):
@@ -132,16 +197,25 @@ def _price_at(pe_target, s):
 
 
 # ------------------------------------------------------------------ 5인
+def _growth_chk(s, th):
+    """주당 가치 복리 성장: 주당 FCF 성장이 있으면 그것(자사주 기업 공정), 없으면 BPS."""
+    if s["fcf_cagr"] is not None:
+        return _chk(f"주당 FCF 연 {th * 100:.0f}%+ 성장", s["fcf_cagr"] >= th, pct(s["fcf_cagr"], 1))
+    return _chk(f"BPS 연 {th * 100:.0f}%+ 복리", None if s["bvps_cagr"] is None else s["bvps_cagr"] >= th, pct(s["bvps_cagr"], 1))
+
+
 def buffett(s):
+    if s["e0_missing"]:
+        return _abstain("최신 EPS 자료 없음 — 가격 판단 불가 (적자 아님)")
     pe = s["pe"]
     ck = [_chk("ROE 평균 ≥15%", s["roe_avg"] is not None and s["roe_avg"] >= 0.15, pp(s["roe_avg"])),
           _chk("ROE 최저 ≥12% (지속성)", s["roe_min"] is not None and s["roe_min"] >= 0.12, pp(s["roe_min"])),
-          _chk("영업이익률 유지/개선", s["opm_trend"] is not None and s["opm_trend"] >= -0.02, pct(s["opm_trend"], 1) + "p"),
-          _chk("BPS 연 7%+ 복리", s["bvps_cagr"] is not None and s["bvps_cagr"] >= 0.07, pct(s["bvps_cagr"], 1)),
+          _chk("영업이익률 유지/개선", None if s["opm_trend"] is None else s["opm_trend"] >= -0.02, pct(s["opm_trend"], 1) + "p"),
+          _growth_chk(s, 0.07),
           _chk("잉여현금흐름 꾸준히 +", s["fcf_all_pos"], "-" if s["fcf_all_pos"] is None else ("전 기간 +" if s["fcf_all_pos"] else "적자 기간 있음")),
-          _chk("부채 적정", None if s["de0"] is None else s["de0"] <= s["lev_ok"], f"{s['de0']:.2f}배" if s["de0"] is not None else "-"),
-          _chk("유동성 양호", s["cr0"] is not None and s["cr0"] >= s["cr_ok"], f"{s['cr0']:.2f}" if s["cr0"] is not None else "-"),
-          _chk("이익 꾸준(전 기간 흑자)", s["eps_all_pos"], "흑자" if s["eps_all_pos"] else "적자 기간 있음")]
+          _chk("부채 적정", s["lev_good"], s["lev_txt"]),
+          _chk("유동성 양호", None if s["cr0"] is None else s["cr0"] >= s["cr_ok"], f"{s['cr0']:.2f}" if s["cr0"] is not None else "-"),
+          _chk("이익 꾸준(전 기간 흑자)", s["eps_all_pos"], "-" if s["eps_all_pos"] is None else ("흑자" if s["eps_all_pos"] else "적자 기간 있음"))]
     av = [c for c in ck if c["ok"] is not None]
     q = sum(c["ok"] for c in av) / len(av) if av else 0
     good = [c["label"] for c in av if c["ok"]]
@@ -150,7 +224,9 @@ def buffett(s):
     reasons = [f"품질 체크 {len(good)}/{len(av)} 통과" + (f" — 강점: {', '.join(good[:3])}" if good else ""),
                f"가격: {pe_txt}" + ("" if not bad else f" / 약점: {', '.join(bad[:3])}")]
     flips = []
+    kind = "price"
     if not pe or s["eps_any_neg"] or pe > 50 or q <= 0.4:
+        kind = "fund" if (not pe or s["eps_any_neg"] or q <= 0.4) else "price"
         sig, conf = "bearish", 55 + 35 * (0.6 - min(q, 0.6)) / 0.6 + (10 if pe and pe > 50 else 0)
         if q <= 0.4: flips.append(f"품질 체크를 {math.ceil(len(av) * 0.75)}개 이상 통과해야 매수 검토 (현재 {len(good)}개)")
         if pe and pe > 50: flips.append(f"PER 25 이하 = 주가 {P(s, _price_at(25, s))} 이하일 때 가격 기준 통과")
@@ -164,21 +240,27 @@ def buffett(s):
     else:
         sig, conf = "neutral", 35 + 20 * q
         flips.append(f"품질 체크 {math.ceil(len(av) * 0.75)}개 이상 통과 + PER 25 이하면 사자 (현재 {len(good)}개 통과)")
-    return _out(sig, conf, reasons, flips, ck)
+    return _out(sig, conf, reasons, flips, ck, kind)
 
 
 def munger(s):
+    if s["e0_missing"]:
+        return _abstain("최신 EPS 자료 없음 — 가격 판단 불가 (적자 아님)")
     pe = s["pe"]
     flags = []
     if s["opm_trend"] is not None and s["opm_trend"] < -0.03: flags.append(f"영업이익률 악화 {pct(s['opm_trend'], 1)}p")
-    if s["de_trend"] is not None and s["de_trend"] > (0.3 if s["market"] == "US" else 0.5): flags.append(f"레버리지 증가 +{s['de_trend']:.2f}배")
-    if s["roe"] and s["roe"][0] is not None and s["roe_avg"] is not None and s["roe"][0] < s["roe_avg"] - 0.05:
+    if s["nde"] is not None:
+        if s["nde"] > 3.0: flags.append(f"순차입금/EBITDA {s['nde']:.1f}배")
+    elif s["de_trend"] is not None and s["de_trend"] > (0.3 if s["market"] == "US" else 0.5): flags.append(f"레버리지 증가 +{s['de_trend']:.2f}배")
+    if s["roe"] and s["roe"][0] is not None and s["roe_avg"] is not None and s["roe"][0] < s["roe_avg"] - 0.05 \
+            and s["roe"][0] < s["roe_avg"] * 0.8:   # 상대적으로도 20% 넘게 하락해야 (ROE 100%+ 자사주 기업의 미세 변동 제외)
         flags.append(f"ROE 하락 (최근 {pp(s['roe'][0])} vs 평균 {pp(s['roe_avg'])})")
     if s["fcf_all_pos"] is False: flags.append("잉여현금흐름 적자 기간")
     if s["eps_any_neg"]: flags.append("적자 기간")
     ck = [_chk("ROE 전 기간 ≥15%", s["roe_min"] is not None and s["roe_min"] >= 0.15, pp(s["roe_min"])),
-          _chk("BPS 연 8%+ 복리", s["bvps_cagr"] is not None and s["bvps_cagr"] >= 0.08, pct(s["bvps_cagr"], 1)),
-          _chk("현금흐름 진짜이고 성장", (s["fcf"][0] > s["fcf"][-1] > 0) if s["fcf_all_pos"] else (None if s["fcf_all_pos"] is None else False),
+          _growth_chk(s, 0.08),
+          _chk("현금흐름 진짜이고 성장", (lambda k: (k[0] > k[-1] > 0) if len(k) >= 2 else None)([x for x in s["fcf"] if x is not None])
+               if s["fcf_all_pos"] else (None if s["fcf_all_pos"] is None else False),
                "-" if s["fcf_all_pos"] is None else "확인"),
           _chk("실패 요인(빨간불) 없음", not flags, f"{len(flags)}개"),
           _chk("가격이 어리석지 않음 (PER ≤25)", pe is not None and pe <= 25, f"{pe:.1f}" if pe else "적자")]
@@ -187,7 +269,9 @@ def munger(s):
     reasons = ["뒤집어 보면: " + ("; ".join(flags) if flags else "뚜렷한 실패 요인 없음"),
                "품질: " + ("일관되게 높은 자본수익률" if quality else f"ROE 최저 {pp(s['roe_min'])}, BPS 성장 {pct(s['bvps_cagr'], 1)} — 한결같지 않음")]
     flips = []
+    kind = None
     if len(flags) >= 2 or (s["roe_avg"] is not None and s["roe_avg"] < 0.08) or (pe and pe > 50):
+        kind = "fund" if (len(flags) >= 2 or (s["roe_avg"] is not None and s["roe_avg"] < 0.08)) else "price"
         sig, conf = "bearish", 60 + 8 * min(len(flags), 3) + (10 if pe and pe > 50 else 0)
         flips.append("빨간불이 1개 이하로 줄고 ROE 평균 8% 이상이어야 중립 검토")
     elif quality and not flags and pe is not None and pe <= (30 if (s["eps_cagr"] or 0) > 0.15 else 25):
@@ -199,48 +283,56 @@ def munger(s):
         if quality and pe and pe > 25: flips.append(f"주가 {P(s, _price_at(25, s))} 이하(PER 25)면 사자")
         elif not quality: flips.append("ROE 전 기간 15% 이상 + BPS 8% 복리 성장이 확인돼야 사자")
         if flags: flips.append(f"빨간불 해소 필요: {', '.join(flags)}")
-    return _out(sig, conf, reasons, flips, ck)
+    return _out(sig, conf, reasons, flips, ck, kind)
 
 
 def graham(s):
+    if s["e0_missing"]:
+        return _abstain("최신 EPS 자료 없음 — 가격 판단 불가 (적자 아님)")
     pe, pb = s["pe"], s["pb"]
     e0 = s["eps"][0]
     b0 = s["price"] / pb if pb else None
     gn = math.sqrt(22.5 * e0 * b0) if e0 and b0 and e0 > 0 and b0 > 0 else None
     mos = gn / s["price"] - 1 if gn else None
-    strong_bs = (s["cr0"] is None or s["cr0"] >= s["cr_ok"]) and ((s["de0"] is not None and s["de0"] <= s["lev_ok"]) or s["is_fin"])
-    stable = s["eps_all_pos"] and (s["eps_max_swing"] is None or s["eps_max_swing"] <= 0.5)
+    strong_bs = (s["cr0"] is None or s["cr0"] >= s["cr_ok"]) and (bool(s["lev_good"]) or s["is_fin"])
+    stable = None if s["eps_all_pos"] is None else (s["eps_all_pos"] and (s["eps_max_swing"] is None or s["eps_max_swing"] <= 0.5))
     ck = [_chk("PER ≤15", pe is not None and pe <= 15, f"{pe:.1f}" if pe else "적자"),
           _chk("PBR ≤1.5", pb is not None and pb <= 1.5, f"{pb:.2f}" if pb else "-"),
           _chk("PER×PBR ≤22.5", pe is not None and pb is not None and pe * pb <= 22.5, f"{pe * pb:.1f}" if pe and pb else "-"),
           _chk("유동비율 충분", None if s["cr0"] is None else s["cr0"] >= s["cr_ok"], f"{s['cr0']:.2f}" if s["cr0"] is not None else "-"),
-          _chk("부채 적정", None if s["de0"] is None else s["de0"] <= s["lev_ok"], f"{s['de0']:.2f}배" if s["de0"] is not None else "-"),
+          _chk("부채 적정", s["lev_good"], s["lev_txt"]),
           _chk("전 기간 흑자·급변 없음", stable, f"최대 변동 {pct(s['eps_max_swing'])}" if s["eps_max_swing"] is not None else "-")]
     reasons = [f"그레이엄 넘버 {P(s, gn)} vs 주가 {P(s, s['price'])} → 안전마진 {pct(mos)}" if gn else "적자 또는 자본잠식 — 그레이엄 넘버 산출 불가",
-               "재무: " + ("견실" if strong_bs else "약함") + " / 이익: " + ("안정" if stable else "불안정")]
+               "재무: " + ("견실" if strong_bs else "약함") + " / 이익: " + ("판단 불가" if stable is None else "안정" if stable else "불안정")]
     flips = []
-    if (pe is None) or s["eps_any_neg"] or (pe and pe > 25) or (s["de0"] is not None and s["de0"] > s["lev_bad"]):
+    kind = None
+    if (pe is None) or s["eps_any_neg"] or (pe and pe > 25) or s["lev_terrible"]:
         sig = "bearish"
+        kind = "fund" if (pe is None or s["eps_any_neg"] or s["lev_terrible"]) else "price"
         conf = 60 + (15 if pe and pe > 40 else 0) + (10 if s["eps_any_neg"] else 0)
         reasons.append("고평가 자체가 약세 근거 — 성장 기대에 값을 치르지 않는다")
         if gn: flips.append(f"주가가 {P(s, gn)}(그레이엄 넘버) 이하로 내려오면 사자 검토, {P(s, _price_at(20, s))}(PER 20) 이하면 중립")
-    elif gn and mos >= 0 and strong_bs and stable:
+    elif gn and mos >= 0 and strong_bs and stable is not False:
         sig, conf = "bullish", 60 + 30 * min(mos, 0.5) / 0.5
         flips.append(f"주가 {P(s, gn)} 초과(안전마진 소멸) 또는 부채·유동성 기준 이탈 시 중립")
     else:
         sig, conf = "neutral", 45
         reasons.append("건전한 기업이나 안전마진 부족")
         if gn and mos < 0: flips.append(f"주가 {P(s, gn)} 이하(현재가 대비 {pct(mos)})면 사자")
-        if not strong_bs: flips.append(f"부채 {s['lev_ok']}배 이하·유동성 {s['cr_ok']} 이상 회복 필요")
-    return _out(sig, conf, reasons, flips, ck)
+        if not strong_bs: flips.append(f"부채 기준·유동성 {s['cr_ok']} 이상 회복 필요")
+    return _out(sig, conf, reasons, flips, ck, kind)
 
 
 def lynch(s):
+    if s["e0_missing"] or s["eps_known"] < 2:
+        return _abstain("EPS 기간 자료 부족 — 성장률·PEG 산출 불가 (역성장 아님)")
     pe = s["pe"]
     g = s["eps_cagr"] if s["eps_cagr"] is not None else s["eps_yoy"]
     if s["eps"] and len(s["eps"]) > 1 and s["eps"][0] and s["eps"][0] > 0 and s["eps"][-1] is not None and s["eps"][-1] <= 0:
         cat = "회생주"
-    elif g is None or g < 0:
+    elif g is None:
+        cat = "판단 불가"
+    elif g < 0:
         cat = "역성장"
     else:
         cat = "고성장주" if g >= 0.2 else "대형우량주" if g >= 0.1 else "저성장주"
@@ -249,19 +341,19 @@ def lynch(s):
     at_peg = lambda k: k * g * 100 * e0 if (g and g > 0 and e0) else None
     story = (s["rg0"] or 0) > 0 and (s["eps_yoy"] or 0) > 0 and (s["opm_trend"] is None or s["opm_trend"] >= -0.01)
     decel = s["eps_yoy"] is not None and s["eps_yoy_prev"] is not None and s["eps_yoy"] < s["eps_yoy_prev"] - 0.1
-    bs_ok = (s["de0"] is not None and s["de0"] <= s["lev_ok"]) or s["is_fin"]
+    bs_ok = bool(s["lev_good"]) or s["is_fin"]
     ck = [_chk("PEG ≤1", peg is not None and peg <= 1, f"{peg:.2f}" if peg else "-"),
           _chk("이익성장 확인(≥10%)", g is not None and g >= 0.1, pct(g)),
           _chk("매출→이익 스토리 일관(마진 유지)", story, f"매출 {pct(s['rg0'])}, EPS {pct(s['eps_yoy'])}, 마진 {pct(s['opm_trend'], 1)}p"),
           _chk("성장 감속 아님", not decel, f"EPS {pct(s['eps_yoy_prev'])}→{pct(s['eps_yoy'])}"),
-          _chk("부채 적음", None if s["is_fin"] else bs_ok, f"{s['de0']:.2f}배" if s["de0"] is not None else "-")]
+          _chk("부채 적음", None if s["is_fin"] or s["lev_good"] is None else bs_ok, s["lev_txt"])]
     reasons = [f"분류: {cat} (EPS 연 {pct(g)})", f"PEG {peg:.2f}" if peg else "PEG 산출 불가 (적자 또는 역성장)"]
     flips = []
     if (peg and peg > 2 and decel) or (cat == "역성장" and pe and pe > 20):
         sig, conf = "bearish", 65 + (10 if decel else 0)
         reasons.append("식어가는 숫자에 비싼 이야기 값 — 돈을 잃는 전형")
         if g and g > 0: flips.append(f"PEG 1.5 이하 = 주가 {P(s, at_peg(1.5))} 이하면 중립")
-    elif peg and peg <= 1 and g >= 0.1 and story and (s["de0"] is None or s["de0"] <= s["lev_bad"]):
+    elif peg and peg <= 1 and g >= 0.1 and story and not s["lev_terrible"]:
         sig, conf = "bullish", 70 + 20 * (1 - peg) + (5 if bs_ok else 0)
         flips.append(f"PEG 1 초과 = 주가 {P(s, at_peg(1))} 이상이거나 EPS 성장 10% 하회 시 중립")
     elif peg and peg <= 1.3 and story:
@@ -272,7 +364,7 @@ def lynch(s):
         reasons.append("좋은 회사일 수 있으나 이미 값이 다 반영됐거나 이야기가 불분명")
         if g and g > 0: flips.append(f"주가 {P(s, at_peg(1))} 이하(PEG 1)면 사자")
         else: flips.append("EPS 성장률이 10% 이상으로 돌아서야 판단 가능")
-    return _out(sig, conf, reasons, flips, ck)
+    return _out(sig, conf, reasons, flips, ck, "fund")
 
 
 def druckenmiller(s):
@@ -288,12 +380,12 @@ def druckenmiller(s):
     if s["eps_yoy"] is not None and s["eps_yoy_prev"] is not None:
         notes.append(f"EPS 증가율 {pct(s['eps_yoy_prev'])}→{pct(s['eps_yoy'])}")
         acc += s["eps_yoy"] > s["eps_yoy_prev"] + 0.05; dec += s["eps_yoy"] < s["eps_yoy_prev"] - 0.05
-    lev_bad = s["de0"] is not None and s["de0"] > s["lev_bad"]
+    lev_bad = bool(s["lev_terrible"])
     ck = [_chk("매출 가속", None if s["rg0"] is None or s["rg_old"] is None else s["rg0"] - s["rg_old"] > 0.03, notes[0] if notes else "-"),
           _chk("마진 상향 변곡", None if s["opm_recent"] is None else s["opm_recent"] > 0.01, pct(s["opm_recent"], 1) + "p"),
           _chk("EPS 모멘텀 강화", None if s["eps_yoy"] is None or s["eps_yoy_prev"] is None else s["eps_yoy"] > s["eps_yoy_prev"] + 0.05,
                f"{pct(s['eps_yoy_prev'])}→{pct(s['eps_yoy'])}"),
-          _chk("레버리지 위험 없음", not lev_bad, f"{s['de0']:.2f}배" if s["de0"] is not None else "-"),
+          _chk("레버리지 위험 없음", None if s["lev_good"] is None else not lev_bad, s["lev_txt"]),
           _chk("가격이 극단적이지 않음 (PER<60)", pe is not None and pe < 60, f"{pe:.1f}" if pe else "적자")]
     reasons = ["궤적: " + (", ".join(notes) if notes else "비교 가능한 최근 기간 부족"),
                f"가속 {acc}개 / 감속 {dec}개" + (" — 감속 + 레버리지는 계좌가 터지는 조합" if dec >= 2 and lev_bad else "")]
@@ -308,7 +400,7 @@ def druckenmiller(s):
         sig, conf = "neutral", 35
         reasons.append("뚜렷한 변곡 없음 — 평범한 셋업이면 정답은 '안 하기'")
         flips.append("매출·마진·EPS 중 2개 이상 가속(감속 0개)이면 사자, 2개 이상 감속이면 팔자")
-    return _out(sig, conf, reasons, flips, ck)
+    return _out(sig, conf, reasons, flips, ck, "fund")
 
 
 FUNCS = {"buffett": buffett, "munger": munger, "graham": graham, "lynch": lynch, "druckenmiller": druckenmiller}
@@ -326,8 +418,7 @@ def is_financial(name: str = "", sector: str = "") -> bool:
 def evaluate(periods: list[dict] | None, price: float, market: str, is_fin: bool = False) -> tuple[dict, dict | None]:
     if not periods or len(periods) < MIN_PERIODS:
         reason = f"자료 부족 ({len(periods or [])}개 기간 < {MIN_PERIODS})"
-        return {a: {"signal": "neutral", "label": "기권", "confidence": 0, "value": 0.0, "reasons": [reason],
-                    "flips": ["재무 기간이 4개 이상 쌓이면 판단"], "checks": [], "abstained": True} for a in AGENTS}, None
+        return {a: _abstain(reason) for a in AGENTS}, None
     s = snapshot(periods, price, market, is_fin)
     out = {}
     for a, fn in FUNCS.items():
@@ -336,8 +427,7 @@ def evaluate(periods: list[dict] | None, price: float, market: str, is_fin: bool
             if is_fin:
                 out[a]["reasons"].append("금융업: 부채·유동성 기준은 적용하지 않음")
         except Exception as e:  # 개별 직원 오류는 기권 처리
-            out[a] = {"signal": "neutral", "label": "기권", "confidence": 0, "value": 0.0, "reasons": [f"계산 오류: {e}"],
-                      "flips": [], "checks": [], "abstained": True}
+            out[a] = _abstain(f"계산 오류: {e}")
     return out, s
 
 
@@ -417,3 +507,19 @@ def market_card(raw: dict) -> dict:
         out[mk] = {"phase": phase, "mood": mood, "drawdown": dd, "above200": above, "vol_text": vtxt,
                    "index": "S&P500" if mk == "US" else "코스피", "last": last}
     return out
+
+
+def verdict(agents: dict) -> dict:
+    """종목 의견을 '신규 진입'과 '보유 중' 두 관점으로 분리.
+    - 신규: 비싸다는 의견도 반영 (매수 / 관망 / 회피)
+    - 보유: '비쌈'은 매도 사유가 아님. 펀더멘털 훼손(fund) 약세만 반영 (보유 / 매도)"""
+    act = [x for x in agents.values() if not x["abstained"]]
+    if not act:
+        return {"entry": "자료부족", "hold": "자료부족", "entry_score": 0.0, "hold_score": 0.0}
+    es = float(np.mean([x["value"] for x in act]))
+    hs = float(np.mean([x.get("hold_value", x["value"]) for x in act]))
+    bull = sum(x["signal"] == "bullish" for x in act)
+    fund = sum(x["signal"] == "bearish" and x.get("kind") != "price" for x in act)
+    entry = "매수" if es >= 0.15 and bull >= 2 and fund == 0 else ("회피" if fund >= 2 or es <= -0.35 else "관망")
+    hold = "매도" if (hs <= -0.25 or fund >= 3) else "보유"
+    return {"entry": entry, "hold": hold, "entry_score": round(es, 3), "hold_score": round(hs, 3)}

@@ -24,7 +24,9 @@ ACCOUNTS = [
     ("op", ["dart_OperatingIncomeLoss"], ["영업이익", "영업이익(손실)"], ("IS", "CIS")),
     ("ni", ["ifrs-full_ProfitLoss", "ifrs_ProfitLoss"], ["당기순이익", "당기순이익(손실)", "분기순이익", "반기순이익"], ("IS", "CIS")),
     ("ni_parent", ["ifrs-full_ProfitLossAttributableToOwnersOfParent"], ["지배기업의 소유주에게 귀속되는 당기순이익", "지배기업 소유주지분"], ("IS", "CIS")),
-    ("eps", ["ifrs-full_BasicEarningsLossPerShare", "ifrs_BasicEarningsLossPerShare"], ["기본주당이익", "기본주당이익(손실)", "기본주당순이익"], ("IS", "CIS")),
+    ("eps", ["ifrs-full_BasicEarningsLossPerShare", "ifrs_BasicEarningsLossPerShare"], ["기본주당이익", "기본주당이익(손실)", "기본주당순이익", "기본주당순이익(손실)", "기본및희석주당이익",
+      "기본및희석주당이익(손실)", "기본및희석주당순이익", "기본및희석주당순이익(손실)", "보통주기본주당이익", "보통주기본주당이익(손실)",
+      "보통주기본주당순이익", "보통주식기본주당이익"], ("IS", "CIS")),
     ("equity", ["ifrs-full_Equity", "ifrs_Equity"], ["자본총계"], ("BS",)),
     ("equity_parent", ["ifrs-full_EquityAttributableToOwnersOfParent"], ["지배기업 소유주지분", "지배기업의 소유주에게 귀속되는 자본"], ("BS",)),
     ("liab", ["ifrs-full_Liabilities", "ifrs_Liabilities"], ["부채총계"], ("BS",)),
@@ -87,6 +89,26 @@ def _pick(rows: list, key: str):
         for r in cand:
             if r.get("account_nm", "").replace(" ", "") == n.replace(" ", ""):
                 return r
+    if key == "eps":  # 회사마다 다른 표기: '…기본…주당…이익' 이면서 우선주·희석 전용이 아닌 첫 행
+        for r in cand:
+            nm = r.get("account_nm", "").replace(" ", "")
+            if "주당" in nm and "이익" in nm and "우선주" not in nm and ("기본" in nm or "희석" not in nm):
+                return r
+    return None
+
+
+def _shares(corp: str, year: int, code: str) -> float | None:
+    """EPS 계정을 끝내 못 찾을 때: 주식의 총수 현황 API 의 보통주 유통주식수."""
+    try:
+        j = session().get(f"{API}/stockTotqySttus.json", timeout=30, params={
+            "crtfc_key": KEY(), "corp_code": corp, "bsns_year": str(year), "reprt_code": code}).json()
+        for r in j.get("list") or []:
+            if "보통" in (r.get("se") or "") or (r.get("se") or "") in ("합계",):
+                v = _amt(r.get("distb_stock_co")) or _amt(r.get("istc_totqy"))
+                if v:
+                    return v
+    except Exception:
+        return None
     return None
 
 
@@ -114,7 +136,8 @@ def _derive(d: dict, label: str) -> dict:
     return {"period": label, "revenue": rev, "gross_margin": div(d.get("gross"), rev), "op_margin": div(d.get("op"), rev),
             "net_margin": div(d.get("ni"), rev), "roe": div(ni_p, eq_p), "de": div(d.get("liab"), d.get("equity")),
             "current_ratio": div(d.get("ca"), d.get("cl")), "eps": d.get("eps"), "bvps": div(eq_p, shares),
-            "fcfps": div(fcf, shares), "dps": None, "rev_growth": None, "source": "DART"}
+            "fcfps": div(fcf, shares), "dps": None, "rev_growth": None, "source": "DART",
+            "_ni": ni_p, "_eq": eq_p, "_fcf": fcf}
 
 
 def history(stock_code: str, cmap: dict) -> list[dict] | None:
@@ -163,10 +186,33 @@ def history(stock_code: str, cmap: dict) -> list[dict] | None:
             d = _cols(old, ["thstrm_amount"])[0]
             if d.get("revenue") is not None:
                 periods.append(_derive(d, f"{fy - 3}.12"))
+    if any(p.get("eps") is None for p in periods):
+        sh = _shares(corp, fy, "11011")
+        if sh:
+            for p in periods:
+                if p.get("eps") is None and p.get("_ni") is not None:
+                    p["eps"] = p["_ni"] / sh
+                    p["eps_est"] = True
+                    if p.get("bvps") is None and p.get("_eq") is not None:
+                        p["bvps"] = p["_eq"] / sh
+                    if p.get("fcfps") is None and p.get("_fcf") is not None:
+                        p["fcfps"] = p["_fcf"] / sh
+    for p in periods:
+        for k in ("_ni", "_eq", "_fcf"):
+            p.pop(k, None)
+        p["end"] = p["period"].replace("TTM ", "").replace(".", "-")[:7]
     for i in range(len(periods) - 1):
         a0, b0 = periods[i]["revenue"], periods[i + 1]["revenue"]
-        periods[i]["rev_growth"] = (a0 / b0 - 1) if a0 and b0 else None
+        m = _months_between(periods[i + 1]["end"], periods[i]["end"])
+        periods[i]["rev_growth"] = ((a0 / b0) ** (12 / m) - 1) if a0 and b0 and a0 > 0 and b0 > 0 and m >= 3 else None
     return periods or None
+
+
+def _months_between(a: str, b: str) -> int:
+    try:
+        return (int(b[:4]) - int(a[:4])) * 12 + int(b[5:7]) - int(a[5:7])
+    except Exception:
+        return 12
 
 
 def next_earnings(codes: list[str], cmap: dict) -> dict:
@@ -199,3 +245,56 @@ def next_earnings(codes: list[str], cmap: dict) -> dict:
             d += timedelta(days=91)
         out[c] = d.isoformat()
     return out
+
+
+QKEYS = ("revenue", "op", "ni", "ni_parent", "eps")
+
+
+def quarters_from_hist(h: dict, n: int = 8) -> list[dict]:
+    """DART 과거공시 캐시(state/dart_hist) → 분기별 실적 (최신순).
+    누적(YTD) 값으로 계산: 1Q=1분기보고서, 2Q=반기누적−1Q, 3Q=3분기누적−반기누적, 4Q=사업보고서−3분기누적."""
+    reps = (h or {}).get("reports", {})
+    years = sorted({int(k[:4]) for k in reps})
+    out = []
+    for yr in years:
+        cum = {}
+        for qi, rc in ((1, "11013"), (2, "11012"), (3, "11014"), (4, "11011")):
+            r = reps.get(f"{yr}_{rc}")
+            if not r or r == "none":
+                continue
+            cols = r["cols"]
+            cur = cols.get("thstrm_amount", {}) or {}
+            add = cols.get("thstrm_add_amount", {}) or {}
+            c = {}
+            for k in QKEYS:
+                if rc == "11011" or qi == 1:
+                    c[k] = add.get(k) if (qi == 1 and add.get(k) is not None) else cur.get(k)
+                elif add.get(k) is not None:
+                    c[k] = add[k]
+                elif cum.get(qi - 1, {}).get(k) is not None and cur.get(k) is not None:
+                    c[k] = cum[qi - 1][k] + cur[k]      # 누적 칸이 없으면 직전 누적 + 이번 분기
+                else:
+                    c[k] = None
+            cum[qi] = c
+        for qi in (1, 2, 3, 4):
+            if qi not in cum:
+                continue
+            prev = cum.get(qi - 1) if qi > 1 else {}
+            if qi > 1 and prev is None:
+                continue
+            q = {}
+            for k in QKEYS:
+                a = cum[qi].get(k)
+                b = (prev or {}).get(k) if qi > 1 else 0.0
+                q[k] = (a - b) if a is not None and b is not None else None
+            ni = q["ni_parent"] if q.get("ni_parent") is not None else q.get("ni")
+            out.append({"q": f"{yr}Q{qi}", "revenue": q["revenue"], "op": q["op"], "ni": ni, "eps": q["eps"],
+                        "op_margin": (q["op"] / q["revenue"]) if q["op"] is not None and q["revenue"] else None})
+    out.sort(key=lambda x: x["q"], reverse=True)
+    by = {x["q"]: x for x in out}
+    for x in out:  # 전년 동기 대비
+        p = by.get(f"{int(x['q'][:4]) - 1}{x['q'][4:]}")
+        for k in ("revenue", "op", "eps"):
+            a, b = x.get(k), (p or {}).get(k)
+            x[f"{k}_yoy"] = (a / b - 1) if a is not None and b and b > 0 else None
+    return out[:n]

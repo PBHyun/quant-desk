@@ -70,7 +70,9 @@ def fetch_hist(code: str, cmap: dict) -> dict | None:
 def collect_hist(codes: list[str]) -> dict[str, dict]:
     os.makedirs(HIST_DIR, exist_ok=True)
     have = {c: read_json(os.path.join(HIST_DIR, f"{c}.json")) for c in codes}
-    todo = [c for c in codes if not have.get(c) or (now_kst() - pd.Timestamp(have[c].get("ts", "2000-01-01"))).days > 30][:FETCH_PER_RUN]
+    # 처음 받는 종목 우선, 그다음 7일 넘게 확인 안 한 종목 (새 분기보고서 반영)
+    age = lambda c: (now_kst().replace(tzinfo=None) - pd.Timestamp(have[c].get("ts", "2000-01-01")).tz_localize(None)).days if have.get(c) else 99999
+    todo = sorted([c for c in codes if age(c) > 7], key=age, reverse=True)[:FETCH_PER_RUN]
     if todo and os.environ.get("DART_API_KEY"):
         cmap = DD.corp_map()
         with ThreadPoolExecutor(3) as ex:
@@ -113,9 +115,14 @@ def pit_periods(h: dict, date: str) -> list[dict] | None:
                 d = v["cols"]["thstrm_amount"]
                 if d.get("revenue") is not None:
                     periods.append(DD._derive(d, f"{yr}.12"))
+    for p in periods:
+        for k in ("_ni", "_eq", "_fcf"):
+            p.pop(k, None)
+        p["end"] = p["period"].replace("TTM ", "").replace(".", "-")[:7]
     for i in range(len(periods) - 1):
         a0, b0 = periods[i]["revenue"], periods[i + 1]["revenue"]
-        periods[i]["rev_growth"] = (a0 / b0 - 1) if a0 and b0 else None
+        m = DD._months_between(periods[i + 1]["end"], periods[i]["end"])
+        periods[i]["rev_growth"] = ((a0 / b0) ** (12 / m) - 1) if a0 and b0 and a0 > 0 and b0 > 0 and m >= 3 else None
     return periods
 
 

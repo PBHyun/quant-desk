@@ -78,8 +78,12 @@ def us_regime(r: dict, breadth_us: float) -> dict:
     s = np.nan
     if not np.isnan(hy):
         s = (0.5 if hy < 3.5 else -1 if hy > 5 else 0) + (0.5 if hy20 < -0.15 else -0.5 if hy20 > 0.3 else 0)
-    c.append(_comp("하이일드 스프레드", float(np.clip(s, -1, 1)) if not np.isnan(s) else s, 1.5, hy,
-                   f"{hy:.2f}%, 1M {hy20 * 100:+.0f}bp" if not np.isnan(hy) else "-"))
+    if not np.isnan(hy):
+        c.append(_comp("하이일드 스프레드", float(np.clip(s, -1, 1)), 1.5, hy, f"{hy:.2f}%, 1M {hy20 * 100:+.0f}bp"))
+    else:  # FRED 없을 때: HYG/IEF 1개월 상대성과 (하락 = 신용 위험 회피)
+        hp = _chg(r.get("HY_PROXY"), 30)
+        s = np.nan if np.isnan(hp) else (0.5 if hp > 0.01 else -1 if hp < -0.02 else -0.5 if hp < -0.005 else 0)
+        c.append(_comp("하이일드 대용(HYG/IEF 1M)", s, 1.0, hp, f"{hp * 100:+.1f}%" if not np.isnan(hp) else "-"))
     cv = _last(r.get("T10Y3M"))
     s = np.nan if np.isnan(cv) else (0.5 if cv > 0.5 else 0 if cv >= 0 else -0.5)
     c.append(_comp("장단기차 10Y-3M", s, 0.5, cv, f"{cv:+.2f}%p" if not np.isnan(cv) else "-"))
@@ -209,30 +213,63 @@ def liquidity(r: dict) -> dict:
 
 
 def dalio_quadrant(r: dict) -> dict:
-    """달리오 4계절: 성장 모멘텀 × 물가 모멘텀."""
-    g = []
-    cg = _chg(r.get("CUGOLD"), 91)
-    if not np.isnan(cg): g.append(("구리/금 3M", np.sign(cg), f"{cg * 100:+.1f}%"))
-    ip = _chg(r.get("INDPRO"), 182)
-    if not np.isnan(ip): g.append(("산업생산 6M", np.sign(ip), f"{ip * 100:+.1f}%"))
+    """달리오 4계절: 성장 × 물가.
+    각 축을 '수준(기준선 대비)'과 '방향(최근 변화)' 두 가지로 보고 가중 평균한다.
+    원자재 가격(구리/금·유가)은 보조 지표로 가중치를 낮춤 — 유가 한 달 급락이 CPI 가속을 덮어 '디플레이션'으로 오판하는 것을 방지.
+    축마다 핵심 지표가 2개 미만이면 '판단 보류'로 표시한다."""
+    g, i = [], []
+
+    def add(lst, name, sig, w, val, core=True):
+        if sig is None or (isinstance(sig, float) and np.isnan(sig)):
+            return
+        lst.append({"name": name, "sign": float(np.clip(sig, -1, 1)), "w": w, "value": val, "core": core})
+
+    # ---- 성장 ----
     nfp = r.get("NFP_CHG")
-    if nfp is not None and len(nfp) > 12:
-        d = nfp.tail(3).mean() - nfp.tail(12).mean()
-        g.append(("고용 3M평균 vs 12M평균", np.sign(d), f"{d:+.0f}천명"))
-    i = []
+    if nfp is not None and len(nfp.dropna()) > 12:
+        n = nfp.dropna()
+        a3, a12 = n.tail(3).mean(), n.tail(12).mean()
+        add(g, "고용 3M 평균 수준", 1 if a3 > 100 else (-1 if a3 < 0 else (a3 - 50) / 50), 1.5, f"{a3:+.0f}천명")
+        add(g, "고용 3M vs 12M", np.sign(a3 - a12) * min(abs(a3 - a12) / 50, 1), 1.0, f"{a3 - a12:+.0f}천명")
+    ip = _chg(r.get("INDPRO"), 182)
+    if not np.isnan(ip): add(g, "산업생산 6M", float(np.clip(ip / 0.01, -1, 1)), 1.0, f"{ip * 100:+.1f}%")
+    ur = r.get("UNRATE")
+    if ur is not None and len(ur.dropna()) > 12:
+        u = ur.dropna()
+        d = float(u.tail(3).mean() - u.tail(12).min())          # 샴 규칙 근사: 최근 3M 평균 − 12M 저점
+        add(g, "실업률 상승폭(샴 근사)", 1 if d < 0.2 else (-1 if d >= 0.5 else -0.3), 1.0, f"{d:+.2f}%p")
+    cg = _chg(r.get("CUGOLD"), 91)
+    if not np.isnan(cg): add(g, "구리/금 3M (보조)", float(np.clip(cg / 0.05, -1, 1)), 0.5, f"{cg * 100:+.1f}%", core=False)
+    # ---- 물가 ----
+    cy = r.get("CPI_YOY")
+    if cy is not None and len(cy.dropna()):
+        lv = float(cy.dropna().iloc[-1])
+        add(i, "CPI YoY 수준(2.5% 기준)", float(np.clip((lv - 2.5) / 0.75, -1, 1)), 1.5, f"{lv:.1f}%")
+        ch = _chg(cy.dropna(), 120, pct=False)
+        if not np.isnan(ch): add(i, "CPI YoY 4M 변화", float(np.clip(ch / 0.4, -1, 1)), 1.0, f"{ch:+.2f}%p")
+    c3 = r.get("CORE_CPI_3M") if r.get("CORE_CPI_3M") is not None else r.get("CPI_3M")
+    if c3 is not None and len(c3.dropna()):
+        v = float(c3.dropna().iloc[-1])
+        add(i, "근원 CPI 3개월 연율", float(np.clip((v - 2.5) / 1.0, -1, 1)), 1.0, f"{v:.1f}%")
     be = _chg(r.get("BEI5Y"), 91, pct=False)
-    if not np.isnan(be): i.append(("5년 기대인플레 3M", np.sign(be), f"{be * 100:+.0f}bp"))
-    cy = _chg(r.get("CPI_YOY"), 91, pct=False)
-    if not np.isnan(cy): i.append(("CPI YoY 3M 변화", np.sign(cy), f"{cy:+.2f}%p"))
+    if not np.isnan(be): add(i, "5년 기대인플레 3M", float(np.clip(be / 0.25, -1, 1)), 1.0, f"{be * 100:+.0f}bp")
     oil = _chg(r.get("WTI"), 91)
-    if not np.isnan(oil): i.append(("유가 3M", np.sign(oil), f"{oil * 100:+.1f}%"))
-    gs = float(np.mean([x[1] for x in g])) if g else 0.0
-    is_ = float(np.mean([x[1] for x in i])) if i else 0.0
+    if not np.isnan(oil): add(i, "유가 3M (보조)", float(np.clip(oil / 0.2, -1, 1)), 0.5, f"{oil * 100:+.1f}%", core=False)
+
+    wavg = lambda xs: float(sum(x["sign"] * x["w"] for x in xs) / sum(x["w"] for x in xs)) if xs else 0.0
+    gs, is_ = wavg(g), wavg(i)
+    ok_g, ok_i = sum(x["core"] for x in g) >= 2, sum(x["core"] for x in i) >= 2
     q = {(True, False): ("골디락스", "성장↑ 물가↓", ["주식(성장주)", "회사채", "장기채 일부"]),
          (True, True): ("리플레이션", "성장↑ 물가↑", ["주식(경기민감·가치)", "원자재", "물가채(TIPS)"]),
          (False, True): ("스태그플레이션", "성장↓ 물가↑", ["금", "원자재", "물가채", "현금"]),
          (False, False): ("디플레이션/침체", "성장↓ 물가↓", ["장기 국채", "우량채", "방어주"])}
     name, desc, assets = q[(gs >= 0, is_ > 0)]
+    if not (ok_g and ok_i):
+        name = "판단 보류"
+        desc = f"핵심 지표 부족 (성장 {sum(x['core'] for x in g)}개·물가 {sum(x['core'] for x in i)}개, 각 2개 이상 필요) — 원자재만으로는 판단하지 않음. 잠정: {q[(gs >= 0, is_ > 0)][0]}"
+        assets = []
+    conf = min(abs(gs), abs(is_))
     return {"quadrant": name, "desc": desc, "favored": assets, "growth": gs, "inflation": is_,
-            "growth_parts": [{"name": a, "sign": b, "value": c} for a, b, c in g],
-            "inflation_parts": [{"name": a, "sign": b, "value": c} for a, b, c in i]}
+            "confidence": round(conf, 2), "borderline": conf < 0.15,
+            "growth_parts": [{"name": x["name"], "sign": x["sign"], "value": x["value"], "w": x["w"]} for x in g],
+            "inflation_parts": [{"name": x["name"], "sign": x["sign"], "value": x["value"], "w": x["w"]} for x in i]}

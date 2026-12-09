@@ -109,6 +109,7 @@ def collect():
     import data_fin
     fin = {("KR", c): v for c, v in data_fin.collect("KR", list(kr_px.keys())).items()}
     fin.update({("US", c): v for c, v in data_fin.collect("US", list(us_px.keys()), us_fund).items()})
+    fin_q = {("US", c): q for c, q in data_fin.cached_quarters("US").items()}
     kr_sectors = safe(data_kr.sectors, {}, "국내 업종")
     earnings = {}
     now_ts = now_kst().timestamp()
@@ -124,7 +125,7 @@ def collect():
         for code, dt in (safe(lambda: data_dart.next_earnings(list(kr_px.keys()), cmap), {}, "국내 실적일") or {}).items():
             earnings[("KR", code)] = dt
     return dict(macro=macro, macro_raw=macro_raw, kr_uni=kr_uni, kr_px=kr_px, kr_fl=kr_fl, us_uni=us_uni, us_px=us_px,
-                us_fund=us_fund, f13=f13, etf=etf, fin=fin, mode="LIVE", kr_sectors=kr_sectors, earnings=earnings)
+                us_fund=us_fund, f13=f13, etf=etf, fin=fin, mode="LIVE", kr_sectors=kr_sectors, earnings=earnings, fin_q=fin_q)
 
 
 def build():
@@ -263,10 +264,11 @@ def build():
             if v:
                 v["tv20"] = float((c["df"]["close"] * c["df"]["volume"]).tail(20).mean())
                 out["value"].append(post_filter({**b, **v}, mk))
-            fs = safe(lambda: flow.score_kr(c, cuts.get(f"flow_{mk}")) if mk == "KR" else flow.score_us(c, cuts.get(f"flow_{mk}")),
-                      None, f"flow {c['code']}")
-            if fs:
-                out["flow"].append(post_filter({**b, **fs}, mk))
+            # 수급단타는 국내 전용: 미국은 외국인·기관 구분 데이터가 없고(거래량 대용치), 검증에서도 표본외 수익이 음수
+            if mk == "KR":
+                fs = safe(lambda: flow.score_kr(c, cuts.get(f"flow_{mk}")), None, f"flow {c['code']}")
+                if fs:
+                    out["flow"].append(post_filter({**b, **fs}, mk))
     for k in out:
         rows = sorted(out[k], key=lambda r: -r["buy"])
         keep = []
@@ -277,11 +279,31 @@ def build():
             keep += top_buy + top_sell
         out[k] = keep
     write_json(os.path.join(C.DATA_DIR, "strategies.json"),
-               {**out, "cuts": {f"{k}_{mk}": cuts.get(f"{k}_{mk}") for k in ("trend", "flow") for mk in ("KR", "US")}})
+               {**out, "cuts": {f"{k}_{mk}": cuts.get(f"{k}_{mk}") for k, mk in (("trend", "KR"), ("trend", "US"), ("flow", "KR"))}})
 
     # ---------- AI 직원 위원회 ----------
     com_rows = []
     os.makedirs(os.path.join(C.DATA_DIR, "committee"), exist_ok=True)
+    # 분기 실적: 국내는 DART 과거공시 캐시(매 실행 일부씩 수집), 미국은 Yahoo 분기 재무
+    import backtest
+    import data_dart
+    kr_codes_all = [c["code"] for c in ctxs if c["market"] == "KR"]
+    if d["mode"] == "LIVE":
+        dart_h = safe(lambda: backtest.collect_hist(kr_codes_all), {}, "DART 분기") if os.environ.get("DART_API_KEY") else {}
+    else:
+        import synthetic as S
+        dart_h = S.dart_hist(kr_codes_all)
+    qtr_of = {("KR", c): safe(lambda h=h: data_dart.quarters_from_hist(h), [], f"분기 {c}") for c, h in (dart_h or {}).items()}
+    for (mk, c), q in (d.get("fin_q") or {}).items():
+        qtr_of[(mk, c)] = q
+    # 투자거장 실제 13F 보유 (규칙으로 흉내 낸 '버핏 직원'의 판단과 실제 포트폴리오를 구분해 보여주기 위함)
+    f13_of = {}
+    for gk, g in (d["f13"] or {}).items():
+        for h in g.get("holdings", []):
+            if h.get("ticker") and h.get("action") != "청산":
+                f13_of.setdefault(h["ticker"], []).append({"guru": gk, "person": g.get("person"), "firm": g.get("firm"),
+                                                           "weight": h.get("weight"), "action": h.get("action"),
+                                                           "share_chg": h.get("share_chg"), "period": g.get("period")})
     for c in ctxs:
         periods = d["fin"].get((c["market"], c["code"]))
         agents, snap = committee.evaluate(periods, c["price"], c["market"],
@@ -299,14 +321,21 @@ def build():
     kr_mult = bt_prev.get("multipliers") if os.environ.get("QD_ADJUST_WEIGHTS", "1") == "1" else None
     for r in com_rows:
         r["conv"] = committee.convictions(r["agents"], kr_mult if r["market"] == "KR" else None)
-        sigs = [a["signal"] for a in r["agents"].values() if not a["abstained"]]
-        r["n_bull"], r["n_bear"] = sigs.count("bullish"), sigs.count("bearish")
-        r["abstained"] = not sigs
+        act = [a for a in r["agents"].values() if not a["abstained"]]
+        r["n_bull"] = sum(a["signal"] == "bullish" for a in act)
+        r["n_bear"] = sum(a["signal"] == "bearish" and a.get("kind") != "price" for a in act)   # 펀더멘털 약세만
+        r["n_price"] = sum(a["signal"] == "bearish" and a.get("kind") == "price" for a in act)  # '비쌈'
+        r["n_abst"] = len(r["agents"]) - len(act)
+        r["abstained"] = not act
         r["split"] = r["n_bull"] > 0 and r["n_bear"] > 0
+        r["verdict"] = committee.verdict(r["agents"])
+        if r["market"] == "US":
+            r["f13"] = f13_of.get(r["code"], [])
         write_json(os.path.join(C.DATA_DIR, "committee", f"{r['market']}_{r['code']}.json"),
-                   {"agents": r["agents"], "periods": r.pop("_periods")})
+                   {"agents": r["agents"], "periods": r.pop("_periods"), "verdict": r["verdict"], "f13": r.get("f13"),
+                 "quarters": qtr_of.get((r["market"], r["code"]), [])})
     slim = [{**{k: v for k, v in r.items() if k != "agents"},
-             "agents": {a: {"s": x["signal"], "l": x["label"], "c": x["confidence"], "v": x["value"], "ab": x["abstained"],
+             "agents": {a: {"s": x["signal"], "l": x["label"], "c": x["confidence"], "v": x["value"], "ab": x["abstained"], "k": x.get("kind"),
                             "r": (x["reasons"] or [""])[0], "src": x.get("source", "규칙")} for a, x in r["agents"].items()}}
             for r in com_rows]
     # 주간 스냅샷: 지난주 대비 판단 변화 표시용 (종목당 5글자: B 사자 / S 팔자 / N 중립 / A 기권)
@@ -315,7 +344,8 @@ def build():
     wk = f"{iso[0]}-W{iso[1]:02d}"
     wpath = os.path.join(C.STATE_DIR, "committee_weekly.json")
     weekly = read_json(wpath, {}) or {}
-    code_of = lambda x: "A" if x["abstained"] else {"bullish": "B", "bearish": "S", "neutral": "N"}[x["signal"]]
+    code_of = lambda x: "A" if x["abstained"] else ("P" if x["signal"] == "bearish" and x.get("kind") == "price"
+                                                    else {"bullish": "B", "bearish": "S", "neutral": "N"}[x["signal"]])
     weekly[wk] = {f"{r['market']}:{r['code']}": "".join(code_of(r["agents"][a]) for a in committee.AGENTS) for r in com_rows}
     weekly = dict(sorted(weekly.items())[-12:])
     write_json(wpath, weekly)

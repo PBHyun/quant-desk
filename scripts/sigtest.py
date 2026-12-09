@@ -160,7 +160,7 @@ def run(kr_px: dict, us_px: dict, kr_flows: dict) -> dict:
         dfs = {c: enrich(d) for c, d in px.items() if d is not None and len(d) > WARMUP + 60}
         if len(dfs) < 20:
             continue
-        for strat in ("trend", "flow"):
+        for strat in (("trend", "flow") if mk == "KR" else ("trend",)):   # 미국 수급단타는 운용하지 않음
             r = run_strategy(strat, mk, dfs, kr_flows if mk == "KR" else None)
             if r:
                 out["results"][f"{strat}_{mk}"] = r

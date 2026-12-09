@@ -1,5 +1,6 @@
 """국내 데이터: 네이버 금융 (시총순위·PER·ROE·외국인비율 / 일봉 / 외국인·기관 순매매).
-네이버 실패 시 일봉은 Yahoo(.KS/.KQ)로 폴백."""
+대체 경로: 공공데이터포털 금융위원회_주식시세정보(DATA_GO_KR_KEY, 전 영업일 종가) → Yahoo(.KS/.KQ).
+수급: 집 PC 토스 수집기가 올린 state/toss_flows.json 을 최우선 사용."""
 import re
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -20,6 +21,87 @@ def _is_common_stock(name: str, code: str) -> bool:
     if name.startswith(ETF_PREFIX) or "스팩" in name or "ETN" in name or "리츠" in name:
         return False
     return code.endswith("0")  # 우선주 코드는 끝자리가 0 이 아님 (5,7,9,K 등)
+
+
+# ---------------------------------------------------------------- 공공데이터포털 (금융위원회_주식시세정보)
+GOV_BASES = ("https://apis.data.go.kr/1160100/GetStockSecuritiesInfoService_V2",
+             "https://apis.data.go.kr/1160100/service/GetStockSecuritiesInfoService")
+GOV_STATE = {"base": None}
+
+
+def _gov_key():
+    import os
+    from urllib.parse import unquote
+    k = os.environ.get("DATA_GO_KR_KEY") or ""
+    return unquote(k) if "%" in k else k      # 'Encoding' 키를 넣었어도 동작하도록 디코딩
+
+
+def _gov(params: dict) -> tuple[list, int]:
+    """한 번 성공한 주소를 기억해 재사용. 반환: (행 목록, 전체 건수)."""
+    key = _gov_key()
+    if not key:
+        raise RuntimeError("DATA_GO_KR_KEY 없음")
+    bases = [GOV_STATE["base"]] if GOV_STATE["base"] else list(GOV_BASES)
+    last = None
+    for base in bases:
+        try:
+            r = session().get(f"{base}/getStockPriceInfo", timeout=30,
+                              params={"serviceKey": key, "resultType": "json", **params})
+            j = r.json()
+            body = j["response"]["body"]
+            items = (body.get("items") or {})
+            items = items.get("item", []) if isinstance(items, dict) else []
+            if isinstance(items, dict):
+                items = [items]
+            GOV_STATE["base"] = base
+            return items, int(body.get("totalCount") or 0)
+        except Exception as e:  # 키 오류·주소 변경 시 다음 주소
+            last = e
+    raise RuntimeError(f"공공데이터 시세 호출 실패: {last}")
+
+
+def _gov_code(it):
+    return str(it.get("srtnCd") or "").lstrip("A")[-6:]
+
+
+def _gov_latest_date() -> str | None:
+    from util import now_kst
+    from datetime import timedelta
+    for i in range(0, 12):
+        d = (now_kst() - timedelta(days=i)).strftime("%Y%m%d")
+        _, n = _gov({"basDt": d, "numOfRows": 1, "pageNo": 1, "mrktCls": "KOSPI"})
+        if n > 0:
+            return d
+    return None
+
+
+def _gov_market_cap(market: str, top: int) -> list[dict]:
+    d = _gov_latest_date()
+    if not d:
+        return []
+    items, _ = _gov({"basDt": d, "numOfRows": 4000, "pageNo": 1, "mrktCls": market})
+    rows = [{"code": _gov_code(it), "name": it.get("itmsNm", ""), "market": market, "price": num(it.get("clpr")),
+             "chg_pct": num(it.get("fltRt")) / 100, "mcap": num(it.get("mrktTotAmt")), "foreign_ratio": None,
+             "volume": num(it.get("trqu")), "per": None, "roe": None} for it in items]
+    return sorted([r for r in rows if len(r["code"]) == 6], key=lambda r: -(r["mcap"] if r["mcap"] == r["mcap"] else 0))[:top * 2]
+
+
+def _gov_ohlcv(code: str, days: int = 450) -> pd.DataFrame | None:
+    from util import now_kst
+    from datetime import timedelta
+    end = now_kst()
+    items, _ = _gov({"likeSrtnCd": code, "beginBasDt": (end - timedelta(days=days)).strftime("%Y%m%d"),
+                     "endBasDt": end.strftime("%Y%m%d"), "numOfRows": 1000, "pageNo": 1})
+    recs = [(pd.to_datetime(it["basDt"], format="%Y%m%d"), num(it.get("mkp")), num(it.get("hipr")), num(it.get("lopr")),
+             num(it.get("clpr")), num(it.get("trqu"))) for it in items if _gov_code(it) == code]
+    if not recs:
+        return None
+    df = pd.DataFrame(recs, columns=["date", "open", "high", "low", "close", "volume"]).set_index("date").sort_index()
+    df = df[~df.index.duplicated()]
+    df = df[df["close"] > 0]
+    for col in ("open", "high", "low"):
+        df.loc[(df[col] <= 0) | df[col].isna(), col] = df["close"]
+    return df
 
 
 def _market_sum_page(sosok: int, page: int) -> list[dict]:
@@ -112,7 +194,9 @@ def universe() -> pd.DataFrame:
     if rows:
         source = "네이버 PC"
     else:
-        for name, fn in (("네이버 모바일", _mobile_market_value), ("KRX", lambda m, top: _krx_market_cap(m))):
+        alts = ([("공공데이터포털", _gov_market_cap)] if _gov_key() else []) + \
+               [("네이버 모바일", _mobile_market_value), ("KRX", lambda m, top: _krx_market_cap(m))]
+        for name, fn in alts:
             for mk, top in (("KOSPI", C.KR_TOP_KOSPI), ("KOSDAQ", C.KR_TOP_KOSDAQ)):
                 got = safe(lambda: fn(mk, top), [], f"{name} 시총 {mk}") or []
                 got = sorted([g for g in got if _is_common_stock(g["name"], g["code"]) and g["mcap"] == g["mcap"]],
@@ -164,8 +248,10 @@ def _yahoo_ohlcv(code: str, market: str) -> pd.DataFrame:
     return d
 
 
-def ohlcv_one(code: str, market: str) -> pd.DataFrame | None:
-    df = safe(lambda: _naver_ohlcv(code), None, f"naver 일봉 {code}")
+def ohlcv_one(code: str, market: str, try_naver: bool = True) -> pd.DataFrame | None:
+    df = safe(lambda: _naver_ohlcv(code), None, f"naver 일봉 {code}") if try_naver else None
+    if (df is None or len(df) < 60) and _gov_key():
+        df = safe(lambda: _gov_ohlcv(code), None, f"공공데이터 일봉 {code}")
     if df is None or len(df) < 60:
         df = safe(lambda: _yahoo_ohlcv(code, market), None, f"yahoo 일봉 {code}")
     return df if df is not None and len(df) >= 60 else None
@@ -208,15 +294,41 @@ def _flows_mobile(code: str, size: int = 60) -> list[dict]:
 FLOW_MODE = {"mode": None}
 
 
+TOSS = {"data": None}
+
+
+def _toss_rows(code: str) -> list[dict]:
+    """집 PC 토스 수집기가 올린 state/toss_flows.json (평일 16:00). 최근 4일 안의 자료가 있을 때만 사용."""
+    import os
+    from util import now_kst, read_json
+    if TOSS["data"] is None:
+        j = read_json(os.path.join(C.STATE_DIR, "toss_flows.json"), {}) or {}
+        TOSS["data"] = j.get("data", {}) if j else {}
+        if TOSS["data"]:
+            log.info("토스 수급 파일: %d 종목 (수집 %s)", len(TOSS["data"]), j.get("updated"))
+    recs = TOSS["data"].get(code) or []
+    if not recs:
+        return []
+    last = pd.Timestamp(recs[0][0] if isinstance(recs[0], list) else recs[0]["date"])
+    if (pd.Timestamp(now_kst().date()) - last).days > 4:
+        return []
+    out = []
+    for r in recs:   # [날짜, 외국인 순매수량, 기관 순매수량, 외국인 보유율(%)]
+        d, fo, ins, fr = (r + [None] * 4)[:4] if isinstance(r, list) else (r["date"], r.get("foreign"), r.get("inst"), r.get("foreign_ratio"))
+        out.append({"date": pd.Timestamp(d), "foreign": fo, "inst": ins, "foreign_ratio": fr, "src": "toss"})
+    return out
+
+
 def flows_one(code: str) -> pd.DataFrame | None:
-    """외국인·기관 순매매 이력: state/flows/{code}.json 에 누적 (최초 약 1년, 이후 최근 1~2페이지만 갱신)."""
+    """외국인·기관 순매매 이력: state/flows/{code}.json 에 누적 (최초 약 1년, 이후 최근 1~2페이지만 갱신).
+    토스 수급(당일 16시 기준)이 있으면 그것을 우선 쓰고 네이버는 부르지 않는다."""
     import os
     from util import read_json, write_json
     path = os.path.join(C.STATE_DIR, "flows", f"{code}.json")
     cached = read_json(path, None)
     pages = C.KR_FLOW_PAGES if cached else C.KR_FLOW_HIST_PAGES
-    rows = []
-    if FLOW_MODE["mode"] != "mobile":
+    rows = _toss_rows(code)
+    if not rows and FLOW_MODE["mode"] != "mobile":
         for p in range(1, pages + 1):
             got = safe(lambda: _flows_page(code, p), [], f"naver 수급 {code}")
             if not got:
@@ -232,6 +344,8 @@ def flows_one(code: str) -> pd.DataFrame | None:
     if not old.empty:
         old["date"] = pd.to_datetime(old["date"])
     new = pd.DataFrame(rows)
+    if not new.empty and not old.empty:   # 토스에 없는 칸(종가·보유수량 등)은 이전 값 유지
+        new = new.set_index("date").combine_first(old.set_index("date").loc[lambda x: x.index.isin(new["date"])]).reset_index()
     df = pd.concat([old, new]) if not new.empty else old
     if df.empty:
         return None
@@ -300,13 +414,18 @@ def bulk(uni: pd.DataFrame, with_flows=True) -> tuple[dict, dict]:
     # 네이버 일봉 접근 가능 여부를 앞 3종목으로 확인 → 막혀 있으면 Yahoo 일괄 다운로드
     probe = [safe(lambda r=r: _naver_ohlcv(r["code"]), None, f"naver 일봉 {r['code']}") for r in recs[:3]]
     naver_ok = any(p is not None and len(p) >= 60 for p in probe)
-    if not naver_ok:
+    gov_ok = False
+    if not naver_ok and _gov_key():
+        g = safe(lambda: _gov_ohlcv(recs[0]["code"]), None, "공공데이터 일봉 확인") if recs else None
+        gov_ok = g is not None and len(g) >= 60
+        log.warning("네이버 일봉 접근 불가 → %s", "공공데이터포털(전 영업일 종가)" if gov_ok else "Yahoo 일괄 다운로드")
+    if not naver_ok and not gov_ok:
         log.warning("네이버 일봉 접근 불가 → Yahoo(.KS/.KQ) 일괄 다운로드로 대체")
         prices = _yahoo_batch(uni)
 
     def job(row):
         code, mkt = row["code"], row["market"]
-        p = (ohlcv_one(code, mkt) if naver_ok else None)
+        p = ohlcv_one(code, mkt, try_naver=naver_ok) if (naver_ok or gov_ok) else None
         f = flows_one(code) if with_flows else None
         return code, p, f
 
@@ -323,8 +442,15 @@ def bulk(uni: pd.DataFrame, with_flows=True) -> tuple[dict, dict]:
 def index_ohlcv() -> dict:
     """KOSPI / KOSDAQ 지수 일봉 (상대강도 계산용)."""
     out = {}
-    for sym, key in (("KOSPI", "KOSPI"), ("KOSDAQ", "KOSDAQ")):
+    for sym, key, yk in (("KOSPI", "KOSPI", "^KS11"), ("KOSDAQ", "KOSDAQ", "^KQ11")):
         df = safe(lambda: _naver_ohlcv(sym, 300), None, f"naver 지수 {sym}")
+        if df is None or not len(df):
+            def _y(yk=yk):
+                import yfinance as yf
+                d = yf.Ticker(yk).history(period="2y", auto_adjust=False).rename(columns=str.lower)[["open", "high", "low", "close", "volume"]]
+                d.index = pd.to_datetime(d.index).tz_localize(None)
+                return d
+            df = safe(_y, None, f"yahoo 지수 {yk}")
         if df is not None and len(df):
             out[key] = df
     return out
