@@ -33,6 +33,18 @@ def _wiki_table(url: str, sym_cols=("Symbol", "Ticker")) -> pd.DataFrame:
     raise ValueError("table not found")
 
 
+def _nasdaq100_api() -> pd.DataFrame:
+    """위키 표가 바뀌었을 때 대체: Nasdaq 공개 목록 API."""
+    j = session().get("https://api.nasdaq.com/api/quote/list-type/nasdaq100", timeout=30,
+                      headers={"Accept": "application/json, text/plain, */*", "Origin": "https://www.nasdaq.com",
+                               "Referer": "https://www.nasdaq.com/"}).json()
+    rows = ((j.get("data") or {}).get("data") or {}).get("rows") or []
+    if len(rows) < 80:
+        raise ValueError(f"Nasdaq-100 목록 {len(rows)}건")
+    return pd.DataFrame({"code": [r["symbol"].replace(".", "-") for r in rows],
+                         "name": [r.get("companyName") or r["symbol"] for r in rows], "sector": ""})
+
+
 def universe() -> pd.DataFrame:
     frames = []
     if C.US_INCLUDE_SP500:
@@ -41,7 +53,9 @@ def universe() -> pd.DataFrame:
             df["index"] = "S&P500"
             frames.append(df)
     if C.US_INCLUDE_NDX:
-        df = safe(lambda: _wiki_table("https://en.wikipedia.org/wiki/Nasdaq-100"), None, "NDX 목록")
+        df = safe(lambda: _wiki_table("https://en.wikipedia.org/wiki/Nasdaq-100", ("Ticker", "Symbol", "Ticker symbol")), None, "NDX 목록(위키)")
+        if df is None:
+            df = safe(_nasdaq100_api, None, "NDX 목록(Nasdaq)")
         if df is not None:
             df["index"] = "NDX"
             frames.append(df)

@@ -24,8 +24,10 @@ def _is_common_stock(name: str, code: str) -> bool:
 
 
 # ---------------------------------------------------------------- 공공데이터포털 (금융위원회_주식시세정보)
-GOV_BASES = ("https://apis.data.go.kr/1160100/GetStockSecuritiesInfoService_V2",
-             "https://apis.data.go.kr/1160100/service/GetStockSecuritiesInfoService")
+GOV_BASES = (  # (서비스 주소, 오퍼레이션) — 2026년 V2 개편으로 오퍼레이션 이름에도 _V2 가 붙음
+    ("https://apis.data.go.kr/1160100/GetStockSecuritiesInfoService_V2", "getStockPriceInfo_V2"),
+    ("https://apis.data.go.kr/1160100/GetStockSecuritiesInfoService_V2", "getStockPriceInfo"),
+    ("https://apis.data.go.kr/1160100/service/GetStockSecuritiesInfoService", "getStockPriceInfo"))
 GOV_STATE = {"base": None}
 
 
@@ -41,11 +43,13 @@ def _gov(params: dict) -> tuple[list, int]:
     key = _gov_key()
     if not key:
         raise RuntimeError("DATA_GO_KR_KEY 없음")
+    if not GOV_STATE["base"] and GOV_STATE.get("fail", 0) >= 3:   # 한 번도 성공 못 하고 3번 실패 → 이번 실행은 건너뜀(종목마다 재시도로 수십 분 낭비 방지)
+        raise RuntimeError("공공데이터 시세: 이번 실행에서 연속 실패로 사용 중지")
     bases = [GOV_STATE["base"]] if GOV_STATE["base"] else list(GOV_BASES)
     errs = []
     for base in bases:
         try:
-            r = session().get(f"{base}/getStockPriceInfo", timeout=30,
+            r = session().get(f"{base[0]}/{base[1]}", timeout=30,
                               params={"serviceKey": key, "resultType": "json", **params})
             try:
                 j = r.json()
@@ -65,7 +69,8 @@ def _gov(params: dict) -> tuple[list, int]:
             GOV_STATE["base"] = base
             return items, int(body.get("totalCount") or 0)
         except Exception as e:  # 키 오류·주소 변경 시 다음 주소
-            errs.append(f"{base.rsplit('/', 1)[-1]} → {e}")
+            errs.append(f"{base[1]} → {e}")
+    GOV_STATE["fail"] = GOV_STATE.get("fail", 0) + 1
     raise RuntimeError("공공데이터 시세 호출 실패: " + " | ".join(errs))
 
 

@@ -201,6 +201,8 @@ def _kr_table(code: str) -> tuple[list[str], dict[str, list]]:
     r.encoding = "euc-kr"
     soup = BeautifulSoup(r.text, "lxml")
     tb = soup.select_one("div.cop_analysis table") or soup.select_one("table.tb_type1_ifrs")
+    if tb is None:   # 금융주 등 일부 종목은 기업실적분석 표가 없음
+        raise RuntimeError("네이버 기업실적분석 표 없음")
     head_rows = tb.select("thead tr")
     date_re = re.compile(r"\d{4}\.\d{2}")
     best = max(head_rows, key=lambda tr: sum(bool(date_re.search(th.get_text())) for th in tr.find_all("th")))

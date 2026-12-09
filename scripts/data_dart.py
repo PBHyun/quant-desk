@@ -19,7 +19,9 @@ KEY = lambda: os.environ.get("DART_API_KEY")
 
 # (키, account_id 후보, account_nm 후보, 재무제표 구분)
 ACCOUNTS = [
-    ("revenue", ["ifrs-full_Revenue", "ifrs_Revenue"], ["매출액", "수익(매출액)", "영업수익", "매출"], ("IS", "CIS")),
+    ("revenue", ["ifrs-full_Revenue", "ifrs_Revenue", "ifrs-full_InsuranceRevenue", "ifrs-full_RevenueFromInterest",
+                 "ifrs-full_InterestRevenueCalculatedUsingEffectiveInterestMethod"],
+     ["매출액", "수익(매출액)", "영업수익", "매출", "순영업수익", "보험수익", "이자수익", "순이자이익"], ("IS", "CIS")),  # 뒤쪽은 은행·보험·증권 대체
     ("gross", ["ifrs-full_GrossProfit", "ifrs_GrossProfit"], ["매출총이익"], ("IS", "CIS")),
     ("op", ["dart_OperatingIncomeLoss"], ["영업이익", "영업이익(손실)"], ("IS", "CIS")),
     ("ni", ["ifrs-full_ProfitLoss", "ifrs_ProfitLoss"], ["당기순이익", "당기순이익(손실)", "분기순이익", "반기순이익"], ("IS", "CIS")),
@@ -140,6 +142,11 @@ def _derive(d: dict, label: str) -> dict:
             "_ni": ni_p, "_eq": eq_p, "_fcf": fcf}
 
 
+def _has(d: dict) -> bool:
+    """기간 채택 조건: 매출(또는 금융사 영업수익)이나 순이익 중 하나라도 있으면 사용 — 금융주 전원 기권 방지."""
+    return d.get("revenue") is not None or d.get("ni") is not None or d.get("ni_parent") is not None
+
+
 def history(stock_code: str, cmap: dict) -> list[dict] | None:
     corp = cmap.get(stock_code)
     if not corp:
@@ -154,7 +161,7 @@ def history(stock_code: str, cmap: dict) -> list[dict] | None:
     if not annual:
         return None
     a = _cols(annual, ["thstrm_amount", "frmtrm_amount", "bfefrmtrm_amount"])
-    periods = [_derive(a[i], f"{fy - i}.12") for i in range(3) if a[i].get("revenue") is not None]
+    periods = [_derive(a[i], f"{fy - i}.12") for i in range(3) if _has(a[i])]
 
     # 최신 분기 TTM
     for code, mm in (("11014", "09"), ("11012", "06"), ("11013", "03")):
@@ -177,14 +184,14 @@ def history(stock_code: str, cmap: dict) -> list[dict] | None:
                 ttm[k] = base + ytd - pytd if None not in (base, ytd, pytd) else None
             else:
                 ttm[k] = cur_amt.get(k)  # 재무상태: 분기말 잔액
-        if ttm.get("revenue") is not None:
+        if _has(ttm):
             periods.insert(0, _derive(ttm, f"TTM {fy + 1}.{mm}"))
         break
     if len(periods) < 4:  # TTM 이 없으면(연초) 한 해 더 과거 사업보고서로 4개 기간 확보
         old = _report(corp, fy - 3, "11011")
         if old:
             d = _cols(old, ["thstrm_amount"])[0]
-            if d.get("revenue") is not None:
+            if _has(d):
                 periods.append(_derive(d, f"{fy - 3}.12"))
     if any(p.get("eps") is None for p in periods):
         sh = _shares(corp, fy, "11011")

@@ -77,7 +77,7 @@ MIN_MCAP = {"KR": 3e11, "US": 5e9}          # 가치 스크린 최소 시총 (�
 RISK_PER_TRADE = 0.01        # 화면 기본값: 1회 매매 리스크 1%
 
 # ---------------- 13F (SEC EDGAR) ----------------
-SEC_USER_AGENT = os.environ.get("SEC_USER_AGENT", "QuantDesk research quantdesk@example.com")
+SEC_USER_AGENT = os.environ.get("SEC_USER_AGENT") or "QuantDesk research quantdesk.research@gmail.com"   # 빈 값 Secret 대비
 GURU_13F = {
     # key: (CIK, 운용사, 인물)  ※ CIK 는 EDGAR 에서 한 번 확인 권장
     "buffett": ("0001067983", "Berkshire Hathaway", "워렌 버핏"),
