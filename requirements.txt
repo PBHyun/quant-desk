@@ -5,3 +5,4 @@ beautifulsoup4>=4.12
 lxml>=5.0
 html5lib>=1.1
 yfinance>=0.2.54
+pykrx>=1.2.9
