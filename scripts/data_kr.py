@@ -846,6 +846,12 @@ def krx_login_check() -> bool:
     if not (uid and pw):
         KRX_LOGIN["ok"] = False
         return False
+    # Secrets 에 붙여 넣을 때 섞인 앞뒤 공백·줄바꿈·따옴표 제거 (pykrx 도 정리된 값을 쓰도록 환경변수에 되돌림)
+    clean = lambda x: x.strip().strip('"').strip("'").strip()
+    if clean(uid) != uid or clean(pw) != pw:
+        log.warning("KRX_ID/KRX_PW 앞뒤에 공백·줄바꿈·따옴표가 있어 제거하고 로그인합니다")
+    uid, pw = clean(uid), clean(pw)
+    os.environ["KRX_ID"], os.environ["KRX_PW"] = uid, pw
     ua = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
           "Chrome/120.0.0.0 Safari/537.36")
     page = "https://data.krx.co.kr/contents/MDC/COMS/client/MDCCOMS001.cmd"
@@ -875,9 +881,12 @@ def krx_login_check() -> bool:
     if ok:
         log.info("KRX 로그인 확인 OK")
     else:
-        hint = {"CD010": "비밀번호 변경 필요 → data.krx.co.kr 에서 로그인해 비밀번호를 바꾼 뒤 Secrets 의 KRX_PW 도 바꾸세요"}.get(
+        hint = {"CD010": "비밀번호 변경 필요 → data.krx.co.kr 에서 로그인해 비밀번호를 바꾼 뒤 Secrets 의 KRX_PW 도 바꾸세요",
+                "CD005": "data.krx.co.kr 에 이 아이디가 없다는 응답 → Secrets 의 KRX_ID 가 로그인 화면에 치는 아이디와 글자 하나까지 같은지 확인"}.get(
             code, "아이디·비밀번호 확인 (간편로그인 계정은 안 됨, data.krx.co.kr 일반 회원)")
-        log.warning("KRX 로그인 실패 [%s] %s → 이번 실행은 KRX 건너뜀 · %s", code or "-", msg[:80], hint)
+        shape = (f"아이디 {len(uid)}자" + (" · @ 포함(이메일 형식)" if "@" in uid else "") +
+                 (" · 대문자 포함" if uid != uid.lower() else "") + (" · 공백 포함" if " " in uid else ""))
+        log.warning("KRX 로그인 실패 [%s] %s (%s) → 이번 실행은 KRX 건너뜀 · %s", code or "-", msg[:80], shape, hint)
         os.environ.pop("KRX_ID", None)     # pykrx 와 이 모듈의 KRX 경로가 모두 건너뛰도록
         os.environ.pop("KRX_PW", None)
     return ok
