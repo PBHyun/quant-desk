@@ -354,7 +354,7 @@ def build():
         com_rows.append({"code": c["code"], "name": c["name"], "market": c["market"], "exchange": c["exchange"],
                          "sector": c["sector"], "price": c["price"], "chg1d": c["chg1d"], "agents": agents,
                          "pe": snap["pe"] if snap else None, "pb": snap["pb"] if snap else None,
-                         "_periods": (periods or [])[:5]})
+                         "mcap": c["fund"].get("mcap"), "_periods": (periods or [])[:5]})
     com_rows.sort(key=lambda r: -sum(a["value"] for a in r["agents"].values()))
     if d["mode"] == "LIVE":
         import llm_committee
@@ -425,7 +425,8 @@ def build():
     sg_state = os.path.join(C.STATE_DIR, "sigtest_result.json")
     _sg_prev = read_json(sg_state, {}) or {}
     weekly_due = os.environ.get("QD_BACKTEST") == "1" or (
-        d["mode"] == "LIVE" and (_sg_prev.get("week") != wk or _sg_prev.get("version", 1) < 2))   # 검증 방식이 바뀌면 바로 재실행
+        d["mode"] == "LIVE" and (_sg_prev.get("week") != wk or _sg_prev.get("version", 1) < 2
+                                 or "rebal_days" not in ((read_json(bt_state, {}) or {}).get("rules") or {})))   # 검증·운용 규칙이 바뀌면 바로 재실행
     elapsed = (now_kst() - t0).total_seconds() / 60
     if weekly_due and elapsed > 45 and os.environ.get("QD_BACKTEST") != "1":
         # 첫 실행처럼 수집이 오래 걸린 회차는 주간 검증을 다음 실행으로 미뤄 90분 제한 안에 끝내고 캐시부터 저장

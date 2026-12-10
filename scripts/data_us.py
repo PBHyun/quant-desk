@@ -4,6 +4,8 @@ import os
 import time
 from concurrent.futures import ThreadPoolExecutor
 
+import re
+
 import pandas as pd
 
 import config as C
@@ -45,6 +47,45 @@ def _nasdaq100_api() -> pd.DataFrame:
                          "name": [r.get("companyName") or r["symbol"] for r in rows], "sector": ""})
 
 
+def _nasdaq_screener(ex: str = "nasdaq", min_mcap: float = 2e9) -> pd.DataFrame:
+    """Nasdaq 스크리너(전 종목, 시총 포함)에서 지정 거래소(nasdaq·nyse)의 시총 하한 이상 보통주."""
+    j = session().get("https://api.nasdaq.com/api/screener/stocks", timeout=60,
+                      params={"tableonly": "true", "download": "true", "exchange": ex},
+                      headers={"Accept": "application/json, text/plain, */*", "Origin": "https://www.nasdaq.com",
+                               "Referer": "https://www.nasdaq.com/"}).json()
+    rows = ((j.get("data") or {}).get("rows") or [])
+    out = []
+    for r in rows:
+        sym = (r.get("symbol") or "").strip()
+        nm = r.get("name") or sym
+        try:
+            mcap = float(str(r.get("marketCap") or "0").replace(",", "") or 0)
+        except ValueError:
+            mcap = 0
+        if not sym or any(ch in sym for ch in "^/ ") or mcap < min_mcap:
+            continue
+        if re.search(r"warrant|right|unit|preferred|depositary shares? each representing a fraction|notes due", nm, re.I):
+            continue
+        out.append({"code": sym.replace(".", "-"), "name": re.sub(r"\s+(Common Stock|Ordinary Shares|American Depositary Shares).*$", "", nm).strip(),
+                    "sector": r.get("sector") or "", "mcap": mcap})
+    if len(out) < 20:
+        raise ValueError(f"스크리너 결과 {len(out)}건")
+    return pd.DataFrame(out).sort_values("mcap", ascending=False)
+
+
+def _watchlist() -> list[str]:
+    import os
+    p = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), C.US_WATCHLIST_FILE)
+    if not os.path.exists(p):
+        return []
+    out = []
+    for line in open(p, encoding="utf-8"):
+        t = line.split("#")[0].strip().upper()
+        if t:
+            out.append(t.replace(".", "-"))
+    return out
+
+
 def universe() -> pd.DataFrame:
     frames = []
     if C.US_INCLUDE_SP500:
@@ -61,7 +102,16 @@ def universe() -> pd.DataFrame:
             frames.append(df)
     if frames:
         uni = pd.concat(frames).drop_duplicates("code")
-        extra = pd.DataFrame({"code": [t for t in C.US_EXTRA if t not in set(uni["code"])]})
+        for ex, (mn, mx) in C.US_SCREEN.items():
+            scr = safe(lambda: _nasdaq_screener(ex, mn), None, f"스크리너 {ex}")
+            if scr is None:
+                continue
+            scr = scr[~scr["code"].isin(set(uni["code"]))].head(mx)[["code", "name", "sector"]]
+            scr["index"] = "나스닥" if ex == "nasdaq" else "NYSE"
+            uni = pd.concat([uni, scr], ignore_index=True)
+            log.info("스크리너 추가 %s %d 종목 (시총 %.0f억$ 이상)", ex, len(scr), mn / 1e8)
+        manual = list(dict.fromkeys(C.US_EXTRA + _watchlist()))
+        extra = pd.DataFrame({"code": [t for t in manual if t not in set(uni["code"])]})
         extra["name"], extra["sector"], extra["index"] = extra["code"], "", "추가"
         uni = pd.concat([uni, extra], ignore_index=True)
         write_json(UNI_CACHE, uni.to_dict("records"))

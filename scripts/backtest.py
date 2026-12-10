@@ -16,7 +16,7 @@ import pandas as pd
 
 import config as C
 import data_dart as DD
-from paper import BASKET, COMMISSION, HALVE_DD, MIN_TRADE, SELL_TAX, SPREAD, blend, _basket
+from paper import BAND, BASKET, COMMISSION, HALVE_DD, MIN_TRADE, REBAL_DAYS, RESUME_DAYS, SELL_TAX, SPREAD, blend, _basket
 from strategies import committee
 from strategies.portfolio import sector_cap
 from util import log, now_kst, read_json, safe, write_json
@@ -148,7 +148,8 @@ def run(names: dict, prices: dict[str, pd.DataFrame], hist: dict[str, dict], ben
     days = close.index[close.index >= start]
     iso = days.isocalendar()
     weeks = pd.Series(days, index=days).groupby([iso.year.values, iso.week.values]).first().tolist()
-    rebal = set(weeks)
+    rebal_new = set(weeks[::max(1, round(REBAL_DAYS / 7))])   # 2주 1회
+    rebal_old = set(weeks)                                       # 기존: 매주
     pos_of = {d: i for i, d in enumerate(close.index)}
     bclose = bench.reindex(close.index).ffill()
 
@@ -163,9 +164,10 @@ def run(names: dict, prices: dict[str, pd.DataFrame], hist: dict[str, dict], ben
             p = close.at[d, c]
             if not p or p != p:
                 continue
-            agents, _ = committee.evaluate(pit_periods(hist[c], ds), float(p), "KR", fin_of[c])
+            agents, snap = committee.evaluate(pit_periods(hist[c], ds), float(p), "KR", fin_of[c])
             if not all(a["abstained"] for a in agents.values()):
-                rows.append({"code": c, "name": names.get(c, c), "market": "KR", "agents": agents, "abstained": False})
+                rows.append({"code": c, "name": names.get(c, c), "market": "KR", "agents": agents, "abstained": False,
+                             "pe": (snap or {}).get("pe"), "pb": (snap or {}).get("pb")})
         votes[d] = rows
     log.info("백테스트 판단 계산: %d주 × 최대 %d종목 (%.1fs)", len(weeks), close.shape[1], time.time() - t0)
 
@@ -209,10 +211,12 @@ def run(names: dict, prices: dict[str, pd.DataFrame], hist: dict[str, dict], ben
     mult_by_week = {d: mult_at(pos_of[d]) for d in weeks}
 
     # 3) 전략 시뮬레이션: 기본 가중치 vs 점수표 가중치
-    def simulate(key, adjusted):
+    def simulate(key, adjusted, legacy=False):
+        """legacy=True: 개정 전 규칙(매주·버퍼 없음·허용오차 없음·정지 후 영구 현금) — 비교용"""
+        rebal = rebal_old if legacy else rebal_new
         cash, pos, peak, status = float(CAPITAL), {}, float(CAPITAL), "정상"
         nav_hist, turnover, stop_day, trades = [], 0.0, None, 0
-        pending = None
+        pending, stop_i, stop_b, n_resume = None, None, None, 0
         for d in days:
             px, po = close.loc[d], opn.loc[d]
             # 전날 종가로 결정한 주문을 오늘 시가로 체결
@@ -225,9 +229,12 @@ def run(names: dict, prices: dict[str, pd.DataFrame], hist: dict[str, dict], ben
                     if not p or p != p:
                         continue
                     want = math.floor(targets.get(t, 0) * nav_o / p)
-                    diff = want - pos.get(t, 0)
-                    if diff == 0 or (want > pos.get(t, 0) and diff * p < MIN_TRADE * nav_o):
+                    cur = pos.get(t, 0)
+                    diff = want - cur
+                    if diff == 0 or (want > cur and diff * p < MIN_TRADE * nav_o):
                         continue
+                    if not legacy and cur and want and abs(diff * p) < BAND * nav_o:
+                        continue   # 허용 오차 ±2%p 안이면 조정 생략
                     orders.append((t, diff, p))
                 orders.sort(key=lambda o: o[1] > 0)
                 for t, q, p in orders:
@@ -243,14 +250,26 @@ def run(names: dict, prices: dict[str, pd.DataFrame], hist: dict[str, dict], ben
             nav = cash + sum(sh * (px[c] if px[c] == px[c] else 0) for c, sh in pos.items())
             peak = max(peak, nav)
             dd = nav / peak - 1
+            resume = False
+            if not legacy and status == "정지" and stop_i is not None and pos_of[d] - stop_i >= RESUME_DAYS * 5 // 7 \
+                    and d in rebal and bclose.get(d, 0) > (stop_b or 1e18):
+                resume, peak, dd, n_resume = True, nav, 0.0, n_resume + 1
             if status != "정지" and dd <= -STOP_DD:
-                status, stop_day, pending = "정지", d.strftime("%Y-%m-%d"), {}
-            elif status != "정지" and d in rebal:
+                status, pending = "정지", {}
+                stop_day = stop_day or d.strftime("%Y-%m-%d")
+                stop_i, stop_b = pos_of[d], bclose.get(d)
+            elif (resume or status != "정지") and d in rebal:
                 m = mult_by_week[d] if adjusted else None
                 rows = [{**r, "conv": committee.convictions(r["agents"], m)} for r in votes.get(d, [])]
-                targets = {t: w for t, w in blend(_basket(rows, key), key).items() if w > 0}
+                if legacy:   # 개정 전: 롱 상위 N + 숏 하위 N (버퍼·중복 제거 없음)
+                    rr = [r for r in rows if not r.get("abstained")]
+                    picked = sorted([r for r in rr if r["conv"][key]["score"] > 0], key=lambda r: -r["conv"][key]["score"])[:BASKET] + \
+                        sorted([r for r in rr if r["conv"][key]["score"] < 0], key=lambda r: r["conv"][key]["score"])[:BASKET]
+                else:
+                    picked, _ = _basket(rows, key, set(pos))
+                targets = {t: w for t, w in blend(picked, key).items() if w > 0}
                 targets, _ = sector_cap(targets, sector_of or {})
-                scale = 0.5 if dd <= -HALVE_DD else 1.0
+                scale = 0.5 if (dd <= -HALVE_DD or resume) else 1.0
                 status = "절반 운용" if scale < 1 else "정상"
                 pending = {t: w * scale for t, w in targets.items()}
             nav_hist.append((d, nav))
@@ -258,26 +277,33 @@ def run(names: dict, prices: dict[str, pd.DataFrame], hist: dict[str, dict], ben
         b = bench.reindex(nav_s.index).ffill().bfill()
         b = b / b.iloc[0] * CAPITAL
         st = _stats(nav_s, b)
-        st.update(turnover=float(turnover / max(YEARS_BACK, 1)), trades=trades, stopped_on=stop_day, n_rebal=len(weeks))
+        st.update(turnover=float(turnover / max(YEARS_BACK, 1)), trades=trades, stopped_on=stop_day, n_rebal=len(rebal),
+                  n_resume=n_resume, final_status=status)
         return nav_s, b, st, pos
 
     out = {}
     for key in committee.STRATEGIES:
         nav_s, b, st, pos = simulate(key, True)
         nav_b, _, st_b, _ = simulate(key, False)
+        nav_l, _, st_l, _ = simulate(key, True, legacy=True)
         yearly = []
         for yv, g in nav_s.groupby(nav_s.index.year):
             gb = nav_b.reindex(g.index)
             bg = b.reindex(g.index)
+            gl = nav_l.reindex(g.index)
             pick = lambda s, first: s[s.index < g.index[0]].iloc[-1] if (s.index < g.index[0]).any() else first
             yearly.append({"year": int(yv), "ret": float(g.iloc[-1] / pick(nav_s, g.iloc[0]) - 1),
                            "ret_base": float(gb.iloc[-1] / pick(nav_b, gb.iloc[0]) - 1),
-                           "bench": float(bg.iloc[-1] / pick(b, bg.iloc[0]) - 1)})
+                           "ret_legacy": float(gl.iloc[-1] / pick(nav_l, gl.iloc[0]) - 1),
+                           "bench": float(bg.iloc[-1] / pick(b, bg.iloc[0]) - 1),
+                           # 누적 수익률: 시작 원금(1억) 대비 그해 말까지
+                           "cum": float(g.iloc[-1] / CAPITAL - 1), "cum_base": float(gb.iloc[-1] / CAPITAL - 1),
+                           "cum_legacy": float(gl.iloc[-1] / CAPITAL - 1), "bench_cum": float(bg.iloc[-1] / CAPITAL - 1)})
         wk = lambda s: [[i.strftime("%Y-%m-%d"), round(v)] for i, v in s.resample("W-FRI").last().dropna().items()]
         last_px = close.iloc[-1]
         hold = sorted([{"code": c, "name": names.get(c, c), "weight": sh * last_px[c] / nav_s.iloc[-1]} for c, sh in pos.items()],
                       key=lambda x: -x["weight"])
-        out[key] = {"name": committee.STRATEGIES[key]["name"], "stats": st, "stats_base": st_b, "yearly": yearly,
+        out[key] = {"name": committee.STRATEGIES[key]["name"], "stats": st, "stats_base": st_b, "stats_legacy": st_l, "yearly": yearly,
                     "holdings": hold, "nav": wk(nav_s), "nav_base": wk(nav_b), "bench": wk(b)}
 
     card = {}
@@ -293,6 +319,6 @@ def run(names: dict, prices: dict[str, pd.DataFrame], hist: dict[str, dict], ben
     return {"start": days[0].strftime("%Y-%m-%d"), "end": end.strftime("%Y-%m-%d"), "years": YEARS_BACK,
             "universe_n": int(close.shape[1]), "strategies": out, "scorecard": card, "multipliers": final_mult,
             "mult_path": mult_path, "alloc": committee.ALLOC,
-            "rules": {"sector_cap": C.SECTOR_CAP, "basket": BASKET, "max_position": committee.MAX_POSITION, "halve_dd": HALVE_DD, "stop_dd": STOP_DD,
+            "rules": {"sector_cap": C.SECTOR_CAP, "basket": BASKET, "buffer": 20, "band": BAND, "rebal_days": REBAL_DAYS, "resume_days": RESUME_DAYS, "max_position": committee.MAX_POSITION, "halve_dd": HALVE_DD, "stop_dd": STOP_DD,
                       "spread_bps": SPREAD * 1e4, "commission": COMMISSION["KR"], "sell_tax": SELL_TAX["KR"]},
             "generated": now_kst().strftime("%Y-%m-%d %H:%M")}

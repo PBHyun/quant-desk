@@ -102,3 +102,55 @@ th:first-child{position:sticky;left:0;z-index:2}
 .mmc .t{font-size:12px;color:var(--sub);display:flex;justify-content:space-between;gap:6px}
 .mmc .v{font-size:20px;font-weight:700;font-family:var(--mono)}
 .mmc svg{width:100%;height:30px;display:block;margin-top:6px}
+
+/* ── 가독성 개선 (12/10): 글씨 크게·조금 굵게, 회색 글씨 밝게 ── */
+:root{--sub:#b3bccc;--dim:#8e98ab;--line:#2a3240}
+body.light{--sub:#454d5c;--dim:#667085;--line:#dde2ea}
+html,body{font-size:15px;font-weight:500;line-height:1.55}
+b,strong,h2,h3{font-weight:700}
+h2{font-size:20px}h3{font-size:16px}
+.small{font-size:13px}
+.muted,.dim{font-weight:500}
+table{font-size:14px}
+th{font-size:13px;color:var(--text);opacity:.85}
+.name small{font-size:12px}
+.tag{font-size:12px;color:var(--text)}
+.badge,.pill{font-size:13px}
+.legend{font-size:13px}
+.note{font-size:14px;color:var(--text)}
+.seg button{font-size:14px;font-weight:600}
+nav a{font-size:15px}
+.mcard .t,.mmc .t{font-size:13px}
+.mcard .chg{font-size:12px}
+.plan small{font-size:12px}
+.comp,.brk,.quad div{font-size:13px}
+.foot{font-size:13px}
+@media (max-width:700px){html,body{font-size:15px}table{font-size:14px}}
+
+/* ── 모바일 보기 (12/10) ── */
+.om{display:none}
+@media (max-width:700px){
+  .hm{display:none}
+  .om{display:inline}
+  th.om,td.om{display:table-cell}
+  .hbar{padding:8px 12px;gap:8px}
+  .hbar .pill{font-size:12px;padding:2px 8px}
+  nav{padding:0 6px}nav a{padding:9px 10px;font-size:15px}
+  main{padding:10px}
+  h2{font-size:19px}
+  .controls{gap:6px}
+  .controls .seg{max-width:100%;overflow-x:auto;scrollbar-width:none}
+  .seg button{padding:7px 10px;white-space:nowrap}
+  .controls input,.controls select{flex:1 1 140px;min-width:0}
+  th,td{padding:8px 7px}
+  td.name b{max-width:150px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  td.name small{white-space:normal;max-width:170px;display:block}
+  .g3,.gcards,.gmm{grid-template-columns:1fr 1fr}
+  .grid[style*="340px"]{grid-template-columns:1fr!important}
+  .modal{padding:0}.modal .mbox{width:100%!important;max-width:100%!important;margin:0!important;border-radius:0!important;min-height:100vh;padding:14px}
+  .chart{height:300px}.chart.sm{height:240px}
+  .plan{grid-template-columns:1fr 1fr!important}
+  .bar{width:30px;margin-right:4px}
+  td.name small{font-size:12px}
+}
+@media (max-width:420px){.g3,.gcards,.gmm{grid-template-columns:1fr}}

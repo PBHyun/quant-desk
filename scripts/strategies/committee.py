@@ -432,7 +432,7 @@ def evaluate(periods: list[dict] | None, price: float, market: str, is_fin: bool
 
 
 # 점수표 기반 가중치 (원 저장소 AllocationPolicy): weight = 기본 × clip(1 + slope × t, floor, cap)
-ALLOC = {"min_evidence": 20, "slope": 0.25, "floor": 0.25, "cap": 2.0}
+ALLOC = {"min_evidence": 20, "slope": 0.15, "floor": 0.6, "cap": 1.5}   # 2026-12: 한 직원이 전략을 지배하지 않게 범위 축소(기존 0.25~2.0)
 
 
 def multiplier(t_stat, n_dates) -> float:
