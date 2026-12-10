@@ -760,3 +760,65 @@ def long_ohlcv(code: str, days: int = 2100) -> pd.DataFrame | None:
             return None
         df = safe(_y, None, f"장기일봉 yahoo {code}")
     return df
+
+
+def sector_val() -> dict:
+    """KRX 업종 분류 + 전 종목 PER·PBR·배당수익률 (pykrx, KRX 로그인 필요) → 종목별 업종과 업종 중앙값.
+    하루 1회 캐시(state/kr_sector_val.json). 실패하면 지난 캐시(7일 이내)를 씀.
+    반환: {"date", "map": {코드: [업종, PER, PBR, 배당수익률]}, "sectors": {업종: {per, pbr, div, n}}, "market": {per, pbr}}"""
+    from datetime import timedelta
+    from util import now_kst, read_json, write_json
+    path = os.path.join(C.STATE_DIR, "kr_sector_val.json")
+    cache = read_json(path, {}) or {}
+    now = now_kst()
+    if cache.get("fetched", "")[:10] == now.strftime("%Y-%m-%d") and cache.get("map"):
+        return cache
+    if not (os.environ.get("KRX_ID") and os.environ.get("KRX_PW")):
+        return cache
+    try:
+        from pykrx import stock as pk
+    except Exception:  # noqa: BLE001
+        return cache
+    d0 = now.date() if now.hour >= 18 else now.date() - timedelta(days=1)
+    mp, day = {}, None
+    for back in range(8):
+        d = d0 - timedelta(days=back)
+        if d.weekday() >= 5:
+            continue
+        ds = d.strftime("%Y%m%d")
+        try:
+            for mk in ("KOSPI", "KOSDAQ"):
+                sc = pk.get_market_sector_classifications(ds, mk)
+                if sc is None or sc.empty:
+                    continue
+                fu = pk.get_market_fundamental_by_ticker(ds, market=mk)
+                for code, r in sc.iterrows():
+                    f = fu.loc[code] if fu is not None and code in fu.index else None
+                    g = (lambda k: float(f[k]) if f is not None and k in f and f[k] == f[k] and float(f[k]) > 0 else None)
+                    mp[str(code)] = [str(r.get("업종명") or ""), g("PER"), g("PBR"), g("DIV")]
+                time.sleep(0.3)
+        except Exception as e:  # noqa: BLE001
+            log.warning("KRX 업종·PER 실패 %s: %s", ds, str(e)[:150])
+        if len(mp) > 500:
+            day = d.isoformat()
+            break
+    if not mp:
+        log.warning("KRX 업종 분류를 받지 못함 → 지난 캐시 사용")
+        return cache
+    df = pd.DataFrame([{"sec": v[0], "per": v[1], "pbr": v[2], "div": v[3]} for v in mp.values()])
+    per_ok = df["per"].where((df["per"] > 0) & (df["per"] < 200))
+    stats = {}
+    for sec, g in df.assign(per=per_ok).groupby("sec"):
+        if not sec:
+            continue
+        stats[sec] = {"per": _med(g["per"]), "pbr": _med(g["pbr"]), "div": _med(g["div"]), "n": int(len(g))}
+    out = {"date": day, "fetched": now.isoformat(timespec="minutes"), "map": mp, "sectors": stats,
+           "market": {"per": _med(per_ok), "pbr": _med(df["pbr"])}}
+    write_json(path, out)
+    log.info("KRX 업종 %d개 · %d종목 (%s), 시장 PER 중앙값 %.1f", len(stats), len(mp), day, out["market"]["per"] or 0)
+    return out
+
+
+def _med(s):
+    s = pd.to_numeric(s, errors="coerce").dropna()
+    return round(float(s.median()), 3) if len(s) >= 3 else None

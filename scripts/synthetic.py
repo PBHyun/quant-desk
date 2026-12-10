@@ -208,4 +208,5 @@ def kr_policy(codes):
     import random
     rnd = random.Random(7)
     return {c: {"treasury_pct": round(rnd.choice([0, 0, 1.5, 3, 6, 12]) + rnd.random(), 2), "major_pct": round(rnd.uniform(15, 60), 1),
-                "payout": round(rnd.uniform(0, 60), 1), "dps": rnd.choice([None, 500, 1000, 2500])} for c in codes}
+                "payout": round(rnd.uniform(0, 60), 1), "dps": rnd.choice([None, 500, 1000, 2500]),
+                "cash": rnd.uniform(1e11, 3e12), "debt": rnd.uniform(0, 2e12), "idle": rnd.uniform(0, 2e12), "issued": rnd.uniform(5e7, 3e8)} for c in codes}

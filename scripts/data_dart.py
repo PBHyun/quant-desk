@@ -310,7 +310,47 @@ def quarters_from_hist(h: dict, n: int = 8) -> list[dict]:
 # ---------------- 정책 저PBR 스크리닝용: 자기주식·최대주주 지분·배당 (종목당 3회, 30일 캐시) ----------------
 POLICY_CACHE = os.path.join(C.STATE_DIR, "dart_policy.json")
 POLICY_MAX_AGE = 30
-POLICY_PER_RUN = 200
+POLICY_PER_RUN = 180
+POLICY_VER = 3          # 2: 현금성자산·차입금(순현금), 3: 유휴자산(투자부동산·관계기업·투자증권) → 예전 캐시는 다시 받음
+CASH_NM = ("현금및현금성자산", "단기금융상품", "단기금융자산", "단기투자자산", "단기예금")
+IDLE_NM = ("투자부동산", "관계기업투자", "관계기업및공동기업투자", "공동기업및관계기업투자", "관계기업투자주식", "지분법적용투자주식",
+           "관계기업및조인트벤처투자", "장기투자증권", "매도가능금융자산", "장기매도가능증권", "장기금융상품",
+           "기타포괄손익-공정가치측정금융자산", "기타포괄손익공정가치측정금융자산", "기타포괄손익-공정가치금융자산")
+DEBT_NM = ("단기차입금", "유동성장기차입금", "유동성장기부채", "유동성사채", "장기차입금", "사채", "차입금", "유동성차입금")
+
+
+def _bs_cash_debt(corp: str, tries: list[tuple[int, str]]) -> dict:
+    """최신 분기/반기/사업보고서 재무상태표에서 현금성자산(현금+단기금융상품)과 이자부 차입금(차입금+사채).
+    계정명은 회사마다 달라 이름으로 찾음 (확실하지 않은 계정은 빠질 수 있음, 리스부채 제외)."""
+    for y, rc in tries:
+        try:
+            rows = _report(corp, y, rc)
+        except RuntimeError:
+            raise
+        except Exception:  # noqa: BLE001
+            rows = None
+        if not rows:
+            continue
+        bs = [r for r in rows if r.get("sj_div") == "BS"]
+        cash = debt = idle = 0.0
+        seen = set()
+        for r in bs:
+            nm = (r.get("account_nm") or "").replace(" ", "")
+            v = _amt(r.get("thstrm_amount"))
+            if v is None or nm in seen:
+                continue
+            if nm in CASH_NM:
+                cash += v
+                seen.add(nm)
+            elif nm in DEBT_NM:
+                debt += v
+                seen.add(nm)
+            elif nm in IDLE_NM:
+                idle += v
+                seen.add(nm)
+        if cash or debt:
+            return {"cash": cash, "debt": debt, "idle": idle, "bs_period": f"{y}-{rc}"}
+    return {}
 
 
 def _dart_list(path: str, corp: str, tries: list[tuple[int, str]]) -> list:
@@ -352,6 +392,7 @@ def _policy_one(corp: str) -> dict:
     if vals:
         out["major_pct"] = round(vals[0] if tot else sum(vals), 2)
     # 3) 배당에 관한 사항 (직전 사업보고서): 주당배당금·배당성향·시가배당률
+    out.update(_bs_cash_debt(corp, recent))
     for r in _dart_list("alotMatter.json", corp, [(y - 1, "11011"), (y - 2, "11011")]):
         se, knd = (r.get("se") or "").replace(" ", ""), r.get("stock_knd") or ""
         if knd and "보통" not in knd and "주당" in se:
@@ -374,6 +415,8 @@ def policy_info(codes: list[str], cmap: dict) -> dict:
 
     def age(c):
         try:
+            if cache[c].get("v") != POLICY_VER:
+                return 900
             return (now.replace(tzinfo=None) - datetime.fromisoformat(cache[c]["ts"]).replace(tzinfo=None)).days
         except Exception:  # noqa: BLE001
             return 999
@@ -390,7 +433,7 @@ def policy_info(codes: list[str], cmap: dict) -> dict:
     with ThreadPoolExecutor(3) as ex:
         for c, d in ex.map(job, stale):
             if d:
-                cache[c] = {"ts": now.isoformat(timespec="minutes"), **d}
+                cache[c] = {"ts": now.isoformat(timespec="minutes"), "v": POLICY_VER, **d}
                 got += 1
     write_json(POLICY_CACHE, cache)
     log.info("DART 자사주·최대주주·배당: 갱신 %d / 대상 %d / 보유 %d", got, len(stale), len(cache))

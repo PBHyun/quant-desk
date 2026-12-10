@@ -1,6 +1,6 @@
 /* Quant Desk front-end (vanilla JS) */
 const D = {};               // loaded data
-const UI = {mk: 'ALL', sig: 'ALL', sort: 'buy', q: '', min: 0, guru: 'buffett', cap: 'ALL', fside: 'BUY', fper: '5', fonly: false, frun: 'both', lp: '1.0', lpk: 'ALL'};
+const UI = {mk: 'ALL', sig: 'ALL', sort: 'buy', q: '', min: 0, guru: 'buffett', cap: 'ALL', fside: 'BUY', fper: '5', fonly: false, frun: 'both', lp: '1.0', lpk: 'ALL', lpg: '비금융'};
 // 시가총액 구간: 미국 초대형 ≥2,000억$ · 대형 ≥100억$ · 중형 ≥20억$ · 소형 <20억$ / 국내 대형 ≥10조 · 중형 ≥1조 · 소형 <1조
 function capBucket(r) {
   const m = r.mcap; if (!m || !isFinite(m)) return '미확인';
@@ -25,7 +25,7 @@ const sigColor = s => s >= 0.5 ? 'var(--good)' : s > 0 ? '#7bd88f' : s === 0 ? '
 
 async function load() {
   const get = n => fetch(`data/${n}.json?t=${Date.now()}`).then(r => r.ok ? r.json() : null).catch(() => null);
-  [D.meta, D.macro, D.strat, D.gurus, D.track, D.com, D.paper, D.comPrev, D.bt, D.alerts, D.sg] = await Promise.all(['meta', 'macro', 'strategies', 'gurus', 'tracker', 'committee', 'paper', 'committee_prev', 'backtest', 'alerts', 'sigtest'].map(get));
+  [D.meta, D.macro, D.strat, D.gurus, D.track, D.com, D.paper, D.comPrev, D.bt, D.alerts, D.sg, D.lpt] = await Promise.all(['meta', 'macro', 'strategies', 'gurus', 'tracker', 'committee', 'paper', 'committee_prev', 'backtest', 'alerts', 'sigtest', 'lowpbr_track'].map(get));
   if (!D.meta) { $('#app').innerHTML = '<div class="empty">data/ 폴더가 없습니다. 먼저 scripts/build.py 를 실행하세요.</div>'; return; }
   $('#mode').textContent = D.meta.mode === 'LIVE' ? 'LIVE' : D.meta.mode === 'ERROR' ? '빌드 오류' : 'DEMO 데이터';
   $('#mode').className = 'badge ' + (D.meta.mode === 'LIVE' ? 'live' : 'demo');
@@ -175,15 +175,21 @@ const STRAT = {
   trend: {title: '추세추종 · 이평선 정배열 진입', desc: '5>10>20>60>120일선 정배열이 막 완성됐거나(진입 D+N) 임박한 종목. 10일선 근처면 현재가, 멀면 10일선 눌림 대기. 손절 = 20일선−0.5ATR 또는 10일 저점, 목표 = 52주 고점 또는 2.5R.',
     cols: r => [`${r.aligned_pairs}/4 <span class="dim">${r.aligned_days ? 'D+' + r.aligned_days : ''}</span>`, `<span class="${cls(r.gap20)}">${pct(r.gap20)}</span>`, isNum(r.rsi) ? r.rsi.toFixed(0) : '-'],
     heads: ['정배열', '20일 이격', 'RSI']},
-  value: {title: '가치투자 · 저평가 + 질 + 기술적 확인', desc: '시장 내 저PER·저PBR·고ROE 백분위와 적정가(정당 PBR = ROE ÷ 자기자본비용 × BPS) 대비 상승여력. 120일선 하락추세는 가치함정 감점. 목표 = 적정가(최대 +60%).',
-    cols: r => [f2(r.per, 1), f2(r.pbr, 2), f2(r.roe, 1) + '%', price(r.fair, r.market), `<span class="${cls(r.upside)}">${pct(r.upside, 0)}</span>`],
-    heads: ['PER', 'PBR', 'ROE', '적정가', '여력']},
+  value: {title: '가치투자 · 저평가 + 질 + 기술적 확인', desc: '업종 대비 저PER·저PBR + 고ROE 백분위와 적정가(정당 PBR = ROE ÷ 자기자본비용 × BPS) 대비 상승여력. 120일선 하락추세는 가치함정 감점. 목표 = 적정가(최대 +60%).',
+    cols: r => [relv(r.per, r.sec_per, r.per_rel, 1), relv(r.pbr, r.sec_pbr, r.pbr_rel, 2), f2(r.roe, 1) + '%', price(r.fair, r.market), `<span class="${cls(r.upside)}">${pct(r.upside, 0)}</span>`],
+    heads: ['PER<br><span class="dim small">업종 중앙값</span>', 'PBR<br><span class="dim small">업종 중앙값</span>', 'ROE', '적정가', '여력']},
 };
+// 값 + 업종 중앙값 대비 배수 (0.7배 미만 초록, 1.3배 초과 빨강)
+function relv(v, sec, rel, d) {
+  if (!isNum(v)) return '-';
+  const c = isNum(rel) ? (rel < 0.7 ? 'var(--good)' : rel > 1.3 ? 'var(--bad)' : 'var(--sub)') : 'var(--sub)';
+  return `${f2(v, d)}<br><span class="small" style="color:${c}">${isNum(sec) ? f2(sec, d) : '-'}${isNum(rel) ? ' · ' + rel.toFixed(1) + '배' : ''}</span>`;
+}
 function viewStrat(k) {
   const S = STRAT[k], rows0 = (D.strat || {})[k] || [], rg = D.macro?.regime || {};
   const reg = ['KR', 'US'].filter(m => rg[m]).map(m => `<span class="pill">${m} 레짐 <b class="${rg[m].cls}">${rg[m].score.toFixed(0)}</b> → 권장 주식비중 <b class="num">${rg[m].exposure}%</b></span>`).join(' ');
   const cutTxt = k === 'trend' ? ['KR', 'US'].map(m => { const c = D.strat?.cuts?.[`${k}_${m}`]; return `<span class="pill">${m} 매수 기준 <b class="num">${c ?? (k === 'trend' ? 70 : 65)}점</b>${c ? ' (검증 적용)' : ' (기본)'}</span>`; }).join(' ') : '';
-  $('#app').innerHTML = `<h2>${S.title}</h2><div class="muted small" style="margin-bottom:8px">${S.desc} 필터: 20일 평균 거래대금 국내 30억·미국 $20M 미만 제외, 실적 발표 5일 전부터 매수→관심.</div><div style="margin-bottom:10px">${reg} ${cutTxt}</div>
+  $('#app').innerHTML = `<h2>${S.title}</h2><div class="muted small" style="margin-bottom:8px">${S.desc}${k === 'value' ? ' <b>PER·PBR 순위는 업종 중앙값 대비 배수로 매깁니다</b> (국내: KRX 전 종목 업종 분류, 미국: 분석 종목 중 같은 업종).' : ''} 필터: 20일 평균 거래대금 국내 30억·미국 $20M 미만 제외, 실적 발표 5일 전부터 매수→관심.</div><div style="margin-bottom:10px">${reg} ${cutTxt}</div>
     <div class="controls">
       <div class="seg" id="mk">${['ALL', 'KR', 'US'].map(x => `<button data-v="${x}" class="${UI.mk === x ? 'on' : ''}">${{ALL: '전체', KR: '국내', US: '미국'}[x]}</button>`).join('')}</div>
       <div class="seg" id="sg">${['ALL', '매수', '관심', '매도'].map(x => `<button data-v="${x}" class="${UI.sig === x ? 'on' : ''}">${x === 'ALL' ? '모든 신호' : x}</button>`).join('')}</div>
@@ -203,42 +209,50 @@ function viewStrat(k) {
   re();
 }
 /* ---------------- 정책 저PBR (국내) ---------------- */
+const LP_W = {비금융: '저평가 20 (PBR 깊이 10 + 업종 내 PBR 순위 10) · <b>순현금·유휴자산 20</b> ((순현금 + 투자부동산·관계기업·투자증권 장부가 × 70%) ÷ 시총, 50%↑ 만점) · <b>실적 25</b> (ROE 10 + 매출성장 5 + 영업이익률 5 + FCF 5) · <b>자사주 20</b> (15%↑ 만점) · 주주환원 10 (배당수익률 + 밸류업 고배당 명단 + 배당 증가) · 정책 명단 5 (거래소 저PBR 공표 3 + 밸류업 우수 2)',
+  금융: '저평가 25 (PBR 깊이 15 + 업종 내 10) · <b>ROE 25</b> (12%↑ 만점) · 자사주 15 · <b>주주환원 25</b> (배당수익률 15 + 배당성향 5 + 밸류업 고배당 명단 5) · 정책 명단 10 (거래소 저PBR 공표 5 + 밸류업 우수 5)'};
 function viewLowPbr() {
-  const rows0 = (D.strat || {}).lowpbr || [];
-  const nPol = rows0.filter(r => r.has_policy).length;
+  const all = (D.strat || {}).lowpbr || [], G = UI.lpg || '비금융';
+  const rows0 = all.filter(r => (r.group || '비금융') === G);
+  const nPol = rows0.filter(r => r.has_policy).length, nCash = rows0.filter(r => r.has_cash).length;
   $('#app').innerHTML = `<h2>정책 저PBR · 국내</h2>
-    <div class="note small" style="margin-bottom:10px"><b>왜 지금 저PBR인가</b> — 3차 상법 개정으로 <b>자기주식 소각 의무화</b>(2026.3 시행), 집중투표·감사위원 분리선출 확대(2026 하반기),
-      한국거래소의 <b>저PBR 기업 명단 공표</b>(11월), 대통령 직속 <b>자본시장 대전환위원회</b>(위원장 김용범 메리츠금융 부회장, 11월 말 출범 — 주주평등·중복상장·의무공개매수 논의),
-      2026 세제개편안의 자기주식 과세·최대주주 주식평가 개편 논의가 겹쳐 있습니다. 이 탭은 PBR 1배 미만 종목 중 이런 정책에 반응하기 쉬운 특징을 점수로 묶은 <b>후보 목록</b>입니다(매수 신호 아님).</div>
-    <div class="muted small" style="margin-bottom:8px">점수(0~100) = PBR 깊이 25 + ROE 20(적자 −15) + 자사주 비율 15 + 배당 15 + 최대주주 지분 10 + 지주사 10 + 120일선 위 ±5 + 20일 외국인·기관 순매수 ±5.
-      PBR = 현재가 ÷ DART 주당순자산. 자사주·최대주주·배당은 DART 공시(30일마다 갱신) — 현재 ${nPol}/${rows0.length}종목 수집.</div>
+    <div class="note small" style="margin-bottom:10px"><b>왜 지금 저PBR인가</b> — 자기주식 소각 의무화(3차 상법, 2026.3 시행), 거래소 저PBR 기업 151곳 공표(11월), 대통령 직속 자본시장 대전환위원회(위원장 김용범, 11월 말 출범),
+      2026 세제개편안의 자기주식 과세·최대주주 주식평가 개편 논의. 점수는 <b>'현금이 많고, 실제로 돈을 벌고, 자사주를 많이 가진 저PBR'</b>을 가장 높게 보도록 짰습니다.
+      최대주주 지분·지주사 여부는 점수에 넣지 않고 참고로만 표시합니다(소액주주 권리 행사에 기대는 이벤트는 한국에서 드물다고 보고). <b>백테스트 전 가설 점수이며 매수 신호가 아닙니다.</b></div>
+    <div class="seg" id="lpg" style="margin-bottom:8px">${['비금융', '금융'].map(g => `<button data-v="${g}" class="${G === g ? 'on' : ''}">${g} <span class="dim">${all.filter(r => (r.group || '비금융') === g).length}</span></button>`).join('')}</div>
+    <div class="muted small" style="margin-bottom:8px">${G} 점수(100) = ${LP_W[G]}.<br>PBR = 현재가 ÷ DART 주당순자산. 자사주·최대주주·배당·현금/차입금은 DART 공시(30일마다 갱신) — 현재 ${nPol}/${rows0.length}종목 수집${G === '비금융' ? `, 순현금 ${nCash}종목` : ''}. 명단은 거래소 밸류업 포털 파일(config 폴더).</div>
     <div class="controls">
-      <div class="seg" id="lp">${[['0.5', 'PBR 0.5 미만'], ['0.7', '0.7 미만'], ['1.0', '1.0 미만']].map(([v, t]) => `<button data-v="${v}" class="${UI.lp === v ? 'on' : ''}">${t}</button>`).join('')}</div>
-      <div class="seg" id="lpk">${[['ALL', '전체'], ['HOLD', '지주사'], ['FIN', '금융'], ['TRE', '자사주 5%↑'], ['DIV', '배당 성향 40%↑'], ['ROE', 'ROE 10%↑']].map(([v, t]) => `<button data-v="${v}" class="${UI.lpk === v ? 'on' : ''}">${t}</button>`).join('')}</div>
+      <div class="seg" id="lp">${[['0.5', 'PBR 0.5 미만'], ['0.7', '0.7 미만'], ['1.0', '1.0 미만'], ['1.3', '전체']].map(([v, t]) => `<button data-v="${v}" class="${UI.lp === v ? 'on' : ''}">${t}</button>`).join('')}</div>
+      <div class="seg" id="lpk">${[['ALL', '전체'], ['KRX', '거래소 저PBR 공표'], ['HDIV', '밸류업 고배당'], ...(G === '비금융' ? [['CASH', '순현금·유휴자산 30%↑'], ['GROW', '매출 성장']] : [['ROE', 'ROE 10%↑']]), ['TRE', '자사주 5%↑'], ['UP', '120일선 위']].map(([v, t]) => `<button data-v="${v}" class="${UI.lpk === v ? 'on' : ''}">${t}</button>`).join('')}</div>
       <div class="seg" id="cap">${['ALL', '대형', '중형', '소형'].map(x => `<button data-v="${x}" class="${UI.cap === x ? 'on' : ''}">${x === 'ALL' ? '전체 시총' : x}</button>`).join('')}</div>
       <input id="q" placeholder="종목명/코드 검색" value="${esc(UI.q)}" style="width:150px">
     </div><div id="tbl"></div>`;
-  for (const id of ['lp', 'lpk', 'cap']) $('#' + id).onclick = e => { if (e.target.dataset.v) { UI[id] = e.target.dataset.v; viewLowPbr(); } };
-  $('#q').oninput = e => { UI.q = e.target.value; renderLowPbr(rows0); };
-  renderLowPbr(rows0);
+  for (const id of ['lp', 'lpk', 'cap', 'lpg']) $('#' + id).onclick = e => { const v = e.target.closest('button')?.dataset.v; if (v) { UI[id] = v; if (id === 'lpg') UI.lpk = 'ALL'; viewLowPbr(); } };
+  $('#q').oninput = e => { UI.q = e.target.value; renderLowPbr(rows0, G); };
+  renderLowPbr(rows0, G);
 }
-function renderLowPbr(rows0) {
+function renderLowPbr(rows0, G) {
   const q = UI.q.trim().toLowerCase(), mx = +UI.lp;
-  const kf = {ALL: () => true, HOLD: r => r.holdco, FIN: r => r.fin, TRE: r => (r.treasury_pct || 0) >= 5, DIV: r => (r.payout || 0) >= 40, ROE: r => (r.roe || 0) >= 10}[UI.lpk] || (() => true);
+  const kf = {ALL: () => true, KRX: r => r.krx_lowpbr, HDIV: r => r.valueup_hdiv, CASH: r => (r.nav_ratio || 0) >= 0.3, GROW: r => (r.rev_growth || 0) >= 0.1,
+    ROE: r => (r.roe || 0) >= 10, TRE: r => (r.treasury_pct || 0) >= 5, UP: r => r.above120}[UI.lpk] || (() => true);
   const rows = rows0.filter(r => r.pbr < mx && kf(r) && (UI.cap === 'ALL' || capBucket(r) === UI.cap) && (!q || r.name.toLowerCase().includes(q) || r.code.includes(q))).slice(0, 150);
   if (!rows.length) return $('#tbl').innerHTML = '<div class="empty">조건에 맞는 종목이 없습니다.</div>';
-  const pv = (v, d = 1) => isNum(v) ? v.toFixed(d) + '%' : '-';
-  $('#tbl').innerHTML = `<div class="tablewrap"><table><thead><tr><th class="l">종목</th><th>현재가</th><th class="l">점수</th><th>PBR</th><th>ROE</th><th class="hm">PER</th>
-    <th class="hm">자사주</th><th class="hm">최대주주</th><th class="hm">배당성향</th><th class="hm">배당수익률</th><th class="hm">20일 수급</th><th class="l hm">정책 포인트</th></tr></thead><tbody>
+  const pv = (v, d = 1) => isNum(v) ? v.toFixed(d) + '%' : '-', rp = (v, d = 0) => isNum(v) ? `<span class="${cls(v)}">${(v * 100).toFixed(d)}%</span>` : '-';
+  const fin = G === '금융';
+  const head = fin ? ['ROE', '자사주', '배당수익률', '배당성향'] : ['순현금/시총<br><span class="dim small">유휴자산 포함</span>', 'ROE', '매출성장', '영업이익률', '자사주', '배당수익률'];
+  const cells = r => fin ? [`<span class="${cls(r.roe)}">${pv(r.roe)}</span>`, pv(r.treasury_pct), isNum(r.div_yield) ? (r.div_yield * 100).toFixed(1) + '%' : '-', pv(r.payout, 0)]
+    : [`${rp(r.nc_ratio)}<br><span class="small">${isNum(r.nav_ratio) && r.nav_ratio !== r.nc_ratio ? rp(r.nav_ratio) : ''}</span>`, `<span class="${cls(r.roe)}">${pv(r.roe)}</span>`, rp(r.rev_growth), rp(r.op_margin), pv(r.treasury_pct), isNum(r.div_yield) ? (r.div_yield * 100).toFixed(1) + '%' : '-'];
+  $('#tbl').innerHTML = `<div class="tablewrap"><table><thead><tr><th class="l">종목</th><th>현재가</th><th class="l">점수</th><th>PBR</th><th class="hm">업종 내</th>
+    ${head.map((h, i) => `<th class="${i > 1 ? 'hm' : ''}">${h}</th>`).join('')}<th class="hm">최대주주<br><span class="dim small">참고</span></th><th class="l hm">포인트</th></tr></thead><tbody>
     ${rows.map(r => `<tr onclick="detail('value','KR','${r.code}', findRow('value','KR','${r.code}') || ${esc(JSON.stringify({name: r.name, sector: r.sector}))})">
       <td class="l name"><b>${esc(r.name)}</b><small>${r.code} · ${r.exchange || r.market}${r.sector ? ' · ' + esc(r.sector) : ''}${r.mcap ? ` · ${capBucket(r)} ${capTxt(r)}` : ''}</small></td>
       <td class="num">${price(r.price, 'KR')}<br><span class="small ${cls(r.chg1d)}">${pct(r.chg1d)}</span></td>
-      <td class="l num" title="${esc(Object.entries(r.breakdown || {}).map(([k, v]) => k + ' ' + v).join(' · '))}">${bar(r.score, 'var(--accent)')}${r.score.toFixed(0)}</td>
-      <td class="num"><b>${f2(r.pbr, 2)}</b></td><td class="num ${cls(r.roe)}">${pv(r.roe)}</td><td class="num hm">${f2(r.per, 1)}</td>
-      <td class="num hm">${pv(r.treasury_pct)}</td><td class="num hm">${pv(r.major_pct, 0)}</td><td class="num hm">${pv(r.payout, 0)}</td><td class="num hm">${isNum(r.div_yield) ? (r.div_yield * 100).toFixed(1) + '%' : '-'}</td>
-      <td class="num hm ${cls(r.int20)}">${sgn(r.int20, 2)}</td>
+      <td class="l num" title="${esc(Object.entries(r.breakdown || {}).map(([k, v]) => k + ' ' + v).join(' · '))}">${bar(r.score, 'var(--accent)')}${r.score.toFixed(0)}<br><span class="dim small">${esc(Object.entries(r.breakdown || {}).filter(([, v]) => v).sort((a, b) => b[1] - a[1]).slice(0, 2).map(([k, v]) => k + ' ' + v).join(' · '))}</span></td>
+      <td class="num"><b>${f2(r.pbr, 2)}</b></td><td class="num hm">${isNum(r.sec_pbr_pct) ? '하위 ' + Math.max(1, r.sec_pbr_pct) + '%' : '-'}</td>
+      ${cells(r).map((c, i) => `<td class="num ${i > 1 ? 'hm' : ''}">${c}</td>`).join('')}
+      <td class="num hm dim">${pv(r.major_pct, 0)}</td>
       <td class="l hm">${(r.tags || []).map(t => `<span class="tag">${esc(t)}</span>`).join('')}${r.above120 === false ? '<span class="tag" style="color:var(--down)">120일선 아래</span>' : ''}</td></tr>`).join('')}</tbody></table></div>
-    <div class="small dim" style="margin-top:6px">${rows.length}종목 · 점수에 마우스를 올리면 항목별 점수 · 행을 누르면 차트(가치투자 탭 계획이 있으면 진입·손절가 표시)</div>`;
+    <div class="small dim" style="margin-top:6px">${rows.length}종목 · 점수 아래 작은 글씨는 점수가 가장 큰 두 항목 (마우스를 올리면 전체) · 업종 내 = 같은 업종에서 PBR이 낮은 순위</div>`;
 }
 
 /* ---------------- 수급현황 (국내) ---------------- */
@@ -465,9 +479,21 @@ function viewTracker() {
     ${(T.recent || []).map(s => `<tr onclick="detail('${s.strategy}','${s.market}','${s.code}',${esc(JSON.stringify(s))})"><td class="l">${s.date}</td><td class="l">${nm[s.strategy] || s.strategy}</td><td class="l name"><b>${esc(s.name)}</b><small>${s.code} · ${s.market}</small></td>
       <td class="num">${price(s.entry, s.market)}</td><td class="num">${price(s.stop, s.market)}</td><td class="num">${price(s.target, s.market)}</td>
       <td class="l"><span class="tag">${s.status}</span></td><td class="num ${cls(s.ret)}">${pct(s.ret)}</td><td class="num">${sgn(s.r_mult)}</td></tr>`).join('')}</tbody></table></div>`;
-  $('#app').insertAdjacentHTML('afterbegin', sgBlock() + paperBlock() + btBlock() + '<div class="section"><h2>규칙 전략 신호 성과 (실시간 기록)</h2></div>');
+  $('#app').insertAdjacentHTML('afterbegin', sgBlock() + paperBlock() + btBlock() + lptBlock() + '<div class="section"><h2>규칙 전략 신호 성과 (실시간 기록)</h2></div>');
   drawPaperChart(); drawBtChart();
   const sgt = $('#sgt'); if (sgt) sgt.onclick = e => { if (e.target.dataset.v) { SG_SEL = e.target.dataset.v; viewTracker(); } };
+}
+
+function lptBlock() {
+  const T = D.lpt;
+  const head = `<div class="section"><h2>정책 저PBR 점수 검증</h2><span class="small muted">매주 첫 실행에 금융·비금융 상위 20종목(동일가중)을 기록 → 코스피 대비 성과 · 3개월=63거래일, 6개월=126거래일</span></div>`;
+  if (!T?.cohorts?.length) return head + '<div class="empty">다음 정기 실행부터 기록됩니다.</div>';
+  const S = T.summary || {}, sm = (g, k) => { const x = S[`${g}_${k}`] || {}; return x.n ? `<b class="${cls(x.avg_excess)}">${pct(x.avg_excess, 1)}</b> <span class="dim">(${x.n}회 · 승률 ${(x.hit * 100).toFixed(0)}%)</span>` : '<span class="dim">아직 기간 미도달</span>'; };
+  return head + `<div class="grid g2" style="margin-bottom:10px">${['비금융', '금융'].map(g => `<div class="card"><h3>${g} 상위 20</h3><div class="small">3개월 초과수익 평균 ${sm(g, 'ret3m')}</div><div class="small">6개월 초과수익 평균 ${sm(g, 'ret6m')}</div></div>`).join('')}</div>
+    <div class="tablewrap" style="max-height:320px;overflow:auto"><table><thead><tr><th class="l">기록일</th><th class="l">구분</th><th>현재까지</th><th>코스피</th><th>초과</th><th>3개월</th><th class="hm">코스피 3M</th><th>6개월</th><th class="hm">코스피 6M</th><th class="l hm">상위 5종목</th></tr></thead><tbody>
+    ${T.cohorts.map(c => `<tr><td class="l">${c.date}</td><td class="l">${c.group}</td><td class="num ${cls(c.ret)}">${pct(c.ret, 1)}</td><td class="num ${cls(c.bench)}">${pct(c.bench, 1)}</td>
+      <td class="num ${cls(c.ret - c.bench)}">${isNum(c.ret) && isNum(c.bench) ? pct(c.ret - c.bench, 1) : '-'}</td><td class="num ${cls(c.ret3m)}">${pct(c.ret3m, 1)}</td><td class="num hm">${pct(c.bench3m, 1)}</td>
+      <td class="num ${cls(c.ret6m)}">${pct(c.ret6m, 1)}</td><td class="num hm">${pct(c.bench6m, 1)}</td><td class="l hm small">${(c.names || []).map(esc).join(', ')}</td></tr>`).join('')}</tbody></table></div>`;
 }
 
 /* ---------------- 방법론 ---------------- */
@@ -572,8 +598,8 @@ function comTable() {
     ${AG.map(a => `<th class="l hm" style="${used.includes(a) ? '' : 'opacity:.45'}">${D.com.agents[a].name.split(' ').pop()}</th>`).join('')}<th class="l om">5명 의견</th><th>확신</th><th class="l">신규 / 보유</th></tr></thead><tbody>
     ${rows.map(r => { const id = r.market + ':' + r.code, c = r.conv[k]; return `<tr>
       <td onclick="event.stopPropagation()"><input type="checkbox" ${CUI.basket.has(id) ? 'checked' : ''} onchange="toggleBasket('${id}',this.checked)"></td>
-      <td class="l name" onclick="comDetail('${r.market}','${r.code}')"><b>${esc(r.name)}</b><small>${r.code} · ${r.exchange || r.market}${r.mcap ? ` · ${capBucket(r)} ${capTxt(r)}` : ''}${r.split ? ' · <span style="color:var(--warn)">의견 갈림</span>' : ''}</small></td>
-      <td class="num" onclick="comDetail('${r.market}','${r.code}')">${price(r.price, r.market)}<br><span class="dim small">PER ${f2(r.pe, 1)}</span></td>
+      <td class="l name" onclick="comDetail('${r.market}','${r.code}')"><b>${esc(r.name)}</b><small>${r.code} · ${r.exchange || r.market}${r.sector ? ' · ' + esc(r.sector) : ''}${r.mcap ? ` · ${capBucket(r)} ${capTxt(r)}` : ''}${r.split ? ' · <span style="color:var(--warn)">의견 갈림</span>' : ''}</small></td>
+      <td class="num" onclick="comDetail('${r.market}','${r.code}')">${price(r.price, r.market)}<br><span class="dim small">PER ${f2(r.pe, 1)}${isNum(r.sec_per) ? ` <span title="업종 중앙 PER">(업종 ${f2(r.sec_per, 1)})</span>` : ''}</span></td>
       ${AG.map(a => `<td class="l hm" onclick="comDetail('${r.market}','${r.code}')" style="${used.includes(a) ? '' : 'opacity:.45'}">${agBadge(r.agents[a])}</td>`).join('')}
       <td class="l om small" onclick="comDetail('${r.market}','${r.code}')"><span class="up">사자 ${r.n_bull ?? 0}</span> · <span class="down">팔자 ${r.n_bear ?? 0}</span>${r.n_price ? ` · 비쌈 ${r.n_price}` : ''}</td>
       <td class="num ${cls(c.conv)}" onclick="comDetail('${r.market}','${r.code}')"><b>${sgn(c.conv)}</b></td><td class="l">${vTag(r.verdict, 'entry')} ${vTag(r.verdict, 'hold')}${r.f13?.length ? ' <span class="tag" title="투자거장 실제 13F 보유">13F</span>' : ''}</td></tr>`; }).join('')}</tbody></table></div>
@@ -611,7 +637,7 @@ async function comDetail(mk, code) {
     ${x.rule ? `<div class="small dim" style="margin-top:6px">규칙 엔진 판단: ${x.rule.label} ${x.rule.confidence}</div>` : ''}</div>`; };
   const per = j.periods || [];
   const fp = (v, p) => v == null ? '-' : p ? (v * 100).toFixed(1) + '%' : (Math.abs(v) >= 1000 ? Math.round(v).toLocaleString() : v.toFixed(2));
-  openModal(`<h3 style="font-size:18px">${esc(r.name)} <span class="muted small">${code} · ${mk} · ${price(r.price, mk)} · PER ${f2(r.pe, 1)} · PBR ${f2(r.pb, 2)}</span></h3>
+  openModal(`<h3 style="font-size:18px">${esc(r.name)} <span class="muted small">${code} · ${mk}${r.sector ? ' · ' + esc(r.sector) : ''} · ${price(r.price, mk)} · PER ${f2(r.pe, 1)}${isNum(r.sec_per) ? ` (업종 ${f2(r.sec_per, 1)} · 보정 ${f2(r.pe_adj, 1)})` : ''} · PBR ${f2(r.pb, 2)}${isNum(r.sec_pbr) ? ` (업종 ${f2(r.sec_pbr, 2)})` : ''}</span></h3>
     <div class="plan">${Object.entries(D.com.strategies).map(([k, s]) => `<div><small>${s.name} 확신</small><b class="${cls(r.conv[k].conv)}">${sgn(r.conv[k].conv)}</b></div>`).join('')}<div><small>신규 진입</small><b>${vTag(r.verdict, 'entry')}</b></div><div><small>보유 중이라면</small><b>${vTag(r.verdict, 'hold')}</b></div>
       <div><small>사자 / 비쌈 / 팔자 / 기권</small><b>${r.n_bull} / ${r.n_price || 0} / ${r.n_bear} / ${r.n_abst || 0}</b></div></div>
     <div class="small muted" style="margin-bottom:6px">'비쌈' = 좋은 회사지만 지금 가격엔 새로 사지 않는다는 뜻 (보유 매도 사유 아님) · '팔자' = 이익·마진·부채 등 펀더멘털 훼손 · '기권' = 자료 부족(적자 아님)</div>

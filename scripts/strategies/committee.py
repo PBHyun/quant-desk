@@ -192,8 +192,9 @@ def P(s, x):
 
 
 def _price_at(pe_target, s):
+    """보정 PER 이 pe_target 이 되는 주가 (보정 계수 pe_k 를 되돌려 원 PER 로 환산)."""
     e = s["eps"][0]
-    return pe_target * e if e and e > 0 else None
+    return pe_target / (s.get("pe_k") or 1.0) * e if e and e > 0 else None
 
 
 # ------------------------------------------------------------------ 5인
@@ -410,22 +411,38 @@ FIN_WORDS = ("금융", "은행", "증권", "보험", "화재", "생명", "캐피
 
 
 def is_financial(name: str = "", sector: str = "") -> bool:
-    if sector:
-        return sector in ("Financials", "Financial Services")
+    if sector and (sector in ("Financials", "Financial Services") or any(k in sector for k in ("은행", "증권", "보험", "금융"))):
+        return True
     return any(w in (name or "") for w in FIN_WORDS[:9])
 
 
-def evaluate(periods: list[dict] | None, price: float, market: str, is_fin: bool = False) -> tuple[dict, dict | None]:
+def evaluate(periods: list[dict] | None, price: float, market: str, is_fin: bool = False,
+             fund: dict | None = None) -> tuple[dict, dict | None]:
+    """fund 에 업종 보정 계수(pe_k·pb_k)가 있으면 PER·PBR 기준을 '업종 보정치'로 판단:
+    보정 PER = 원 PER × (시장 중앙 PER ÷ 업종 중앙 PER). 예) 은행 PER 6, 업종 5, 시장 12 → 보정 14.4 / 반도체 PER 20, 업종 25 → 9.6"""
     if not periods or len(periods) < MIN_PERIODS:
         reason = f"자료 부족 ({len(periods or [])}개 기간 < {MIN_PERIODS})"
         return {a: _abstain(reason) for a in AGENTS}, None
     s = snapshot(periods, price, market, is_fin)
+    fund = fund or {}
+    k, kb = fund.get("pe_k") or 1.0, fund.get("pb_k") or 1.0
+    s["pe_raw"], s["pb_raw"], s["pe_k"], s["pb_k"] = s["pe"], s["pb"], k, kb
+    if s["pe"] is not None:
+        s["pe"] = s["pe"] * k
+    if s["pb"] is not None:
+        s["pb"] = s["pb"] * kb
+    note = None
+    if abs(k - 1) > 0.05 and s["pe_raw"]:
+        note = (f"PER·PBR은 업종 보정치로 판단: 원 PER {s['pe_raw']:.1f} → 보정 {s['pe']:.1f} "
+                f"(업종 중앙 {fund.get('sec_per') or 0:.1f} · 시장 중앙 {fund.get('mkt_per') or 0:.1f})")
     out = {}
     for a, fn in FUNCS.items():
         try:
             out[a] = fn(s)
             if is_fin:
                 out[a]["reasons"].append("금융업: 부채·유동성 기준은 적용하지 않음")
+            if note:
+                out[a]["reasons"].append(note)
         except Exception as e:  # 개별 직원 오류는 기권 처리
             out[a] = _abstain(f"계산 오류: {e}")
     return out, s

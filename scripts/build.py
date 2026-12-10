@@ -2,6 +2,7 @@
 실행: python scripts/build.py   (오프라인 테스트: QD_OFFLINE=1 python scripts/build.py)"""
 import logging
 import os
+import re
 import shutil
 import sys
 
@@ -108,70 +109,222 @@ HOLDCO_NAMES = {"SK", "LG", "CJ", "LS", "GS", "두산", "한화", "HD현대", "�
 FIN_SECTORS = ("은행", "증권", "보험", "기타금융", "카드", "금융")
 
 
-def lowpbr_screen(ctxs: list[dict], pol: dict, flows: dict, base, earn: dict) -> list[dict]:
-    """정책 저PBR (국내): PBR 1배 미만 중 정책 수혜 요인을 점수화.
-    - ROE 대비 저평가(PBR-ROE 괴리) / 자사주 비율(3차 상법 소각 의무화 → 소각 시 주당가치↑)
-    - 배당성향·시가배당률(배당소득 분리과세·주주환원 압박) / 최대주주 지분(최대주주 주식평가 개편·주가누르기 방지 논의)
-    - 지주사(중복상장·주주평등 논의) / 120일선 위(가치함정 회피) / 20일 외국인·기관 순매수(수급 확인)
-    매수 신호가 아니라 후보 목록이며 진입·손절가는 가치투자·추세추종 탭 기준."""
+def _lists() -> dict:
+    """거래소 명단(config/*.csv, 사용자가 KRX 밸류업 포털에서 받은 파일): 저PBR 공표, 밸류업 고배당, 밸류업 우수기업."""
+    import csv
+    def rd(name):
+        try:
+            with open(os.path.join(C.ROOT, "config", name), encoding="utf-8") as f:
+                return list(csv.DictReader(f))
+        except Exception:  # noqa: BLE001
+            return []
+    norm = lambda n: re.sub(r"\s|\(주\)|㈜", "", str(n or ""))
+    return {"lowpbr": {r["code"].zfill(6): r for r in rd("krx_lowpbr.csv")},
+            "hdiv": {norm(r["name"]): r for r in rd("valueup_hdiv.csv")},
+            "best": {r["code"].zfill(6): r for r in rd("valueup_best.csv")}, "norm": norm}
+
+
+def _sector_pbr_pct(ctxs: list[dict], secval: dict | None = None) -> dict:
+    """업종 안에서 PBR 백분위 (0=가장 쌈). KRX 전 종목 업종 분류가 있으면 그 기준, 없으면 분석 유니버스(4종목 미만 업종은 시장 기준)."""
+    mp = (secval or {}).get("map") or {}
+    if len(mp) > 500:
+        by = {}
+        for v in mp.values():
+            if v and v[0] and v[2]:
+                by.setdefault(v[0], []).append(v[2])
+        out = {}
+        for c in ctxs:
+            pbr, sec = c["fund"].get("pbr"), c.get("sector") or ""
+            arr = by.get(sec) or []
+            if pbr and pbr > 0 and len(arr) >= 4:
+                out[c["code"]] = sum(1 for x in arr if x <= pbr) / len(arr)
+        if out:
+            return out
+    df = pd.DataFrame([{"code": c["code"], "sec": c.get("sector") or "", "pbr": c["fund"].get("pbr")} for c in ctxs])
+    df = df[df["pbr"].notna() & (df["pbr"] > 0)]
+    if df.empty:
+        return {}
+    allp = df["pbr"].rank(pct=True)
+    cnt = df.groupby("sec")["pbr"].transform("count")
+    secp = df.groupby("sec")["pbr"].rank(pct=True)
+    out = secp.where(cnt >= 4, allp)
+    return dict(zip(df["code"], out))
+
+
+def lowpbr_screen(ctxs: list[dict], pol: dict, flows: dict, base, earn: dict, fin: dict | None = None,
+                  secval: dict | None = None) -> list[dict]:
+    """정책 저PBR (국내) — 금융/비금융을 따로 점수화 (0~100, 백테스트 전 가설 점수).
+    비금융: 저평가 20(PBR 깊이 10 + 업종 내 PBR 순위 10) · 순현금·유휴자산 20((순현금 + 유휴자산×0.7)/시총) · 실적 25(ROE 10 + 매출성장 5 + 영업이익률 5 + FCF 5)
+            · 자사주 20 · 주주환원 10(배당수익률 + 밸류업 고배당 명단 + 배당 증가) · 정책 명단 5(거래소 저PBR 공표 + 밸류업 우수)
+    금융:   저평가 25(PBR 깊이 15 + 업종 내 10) · ROE 25 · 자사주 15 · 주주환원 25(배당수익률 15 + 배당성향 5 + 고배당 명단 5) · 정책 명단 10
+    최대주주 지분·지주사 여부는 점수에 넣지 않고 참고로만 표시 (한국은 소액주주 권리 행사가 드물어 지배구조 이벤트를 점수로 기대하기 어렵다는 판단)."""
+    L, fin = _lists(), fin or {}
+    spct = _sector_pbr_pct(ctxs, secval or {})
     rows = []
     for c in ctxs:
-        f, df = c["fund"], c["df"]
+        f, df, code = c["fund"], c["df"], c["code"]
         pbr, roe, per = f.get("pbr"), f.get("roe"), f.get("per")
-        if not pbr or pbr <= 0 or pbr >= 1.0:
+        krx_lp = L["lowpbr"].get(code)
+        if not pbr or pbr <= 0 or (pbr >= 1.0 and not (krx_lp and pbr < 1.3)):
             continue
-        p = pol.get(c["code"]) or {}
         tv20 = float((df["close"] * df["volume"]).tail(20).mean())
-        if tv20 < C.MIN_TRADING_VALUE["KR"] / 3:     # 거래대금 10억 미만은 제외
+        if tv20 < C.MIN_TRADING_VALUE["KR"] / 3:     # 거래대금 10억 미만 제외
             continue
+        p = pol.get(code) or {}
+        p0 = ((fin.get(("KR", code)) or [{}]) or [{}])[0]
         name, sec = c["name"], c.get("sector") or ""
-        holdco = name in HOLDCO_NAMES or "홀딩스" in name or "지주" in name
-        fin = any(k in sec for k in FIN_SECTORS) or name.endswith(("금융", "금융지주"))
+        is_fin = any(k in sec for k in FIN_SECTORS) or name.endswith(("금융", "금융지주")) or \
+            (krx_lp or {}).get("gics", "") == "금융"
+        holdco = name in HOLDCO_NAMES or "홀딩스" in name or ("지주" in name and not is_fin)
+        mcap = f.get("mcap") or (c["price"] * p["issued"] if p.get("issued") else None)
         tre, maj, pay = p.get("treasury_pct"), p.get("major_pct"), p.get("payout")
         dps = p.get("dps")
         dy = dps / c["price"] if dps and c["price"] else (p.get("div_yield_dart") / 100 if p.get("div_yield_dart") else None)
+        netcash = (p["cash"] - p["debt"]) if p.get("cash") is not None and p.get("debt") is not None else None
+        nc_ratio = netcash / mcap if netcash is not None and mcap else None
+        idle = p.get("idle")
+        # 순현금 + 유휴자산(투자부동산·관계기업·투자증권 장부가의 70%, 30% 할인) ÷ 시총 — 장부가 기준 추정치
+        nav_ratio = (netcash + 0.7 * idle) / mcap if netcash is not None and idle is not None and mcap else nc_ratio
+        hd = L["hdiv"].get(L["norm"](name))
+        best = L["best"].get(code)
+        rg, om, fcf = p0.get("rev_growth"), p0.get("op_margin"), p0.get("fcfps")
+        sp = spct.get(code)
         above120 = bool(df["close"].iloc[-1] > df["close"].tail(120).mean()) if len(df) >= 120 else None
-        fl = flows.get(c["code"]) or {}
+        fl = flows.get(code) or {}
         b, t = {}, []
-        b["PBR 깊이"] = round(min(1.0, max(0.0, (1 - pbr) / 0.7)) * 25, 1)
-        if roe is None:
-            b["ROE"] = 0
-        elif roe < 0:
-            b["ROE"] = -15
-            t.append(f"적자(ROE {roe:.1f}%)")
+        depth = min(1.0, max(0.0, (1 - min(pbr, 1.0)) / 0.7))
+        rel = (1 - sp) if sp is not None else 0.5
+        tre_pts = lambda hi: 0 if tre is None else hi if tre >= 15 else hi * 0.8 if tre >= 10 else hi * 0.5 if tre >= 5 else hi * 0.25 if tre >= 2 else 0
+        if is_fin:
+            b["PBR 깊이"] = round(depth * 15, 1)
+            b["업종 내 저평가"] = round(rel * 10, 1)
+            b["ROE"] = 0 if roe is None else 25 if roe >= 12 else 20 if roe >= 10 else 14 if roe >= 8 else 8 if roe >= 6 else 0
+            b["자사주"] = round(tre_pts(15), 1)
+            sh = (15 if (dy or 0) >= 0.06 else 11 if (dy or 0) >= 0.04 else 7 if (dy or 0) >= 0.03 else 0) + \
+                 (5 if (pay or 0) >= 35 else 3 if (pay or 0) >= 25 else 0) + (5 if hd else 0)
+            b["주주환원"] = min(25, sh)
+            b["정책 명단"] = (5 if krx_lp else 0) + (5 if best else 0)
         else:
-            b["ROE"] = 20 if roe >= 10 else 12 if roe >= 6 else 5 if roe >= 3 else 0
-            if roe >= 8:
-                t.append(f"ROE {roe:.1f}%인데 PBR {pbr:.2f}")
-        if tre is not None:
-            b["자사주"] = 15 if tre >= 10 else 10 if tre >= 5 else 5 if tre >= 2 else 0
-            if tre >= 2:
-                t.append(f"자사주 {tre:.1f}% (소각 의무화)")
-        if pay is not None or dy is not None:
-            b["배당"] = 15 if (pay or 0) >= 40 or (dy or 0) >= 0.04 else 8 if (pay or 0) >= 25 or (dy or 0) >= 0.025 else 0
-            if b["배당"]:
-                t.append("배당" + (f" 성향 {pay:.0f}%" if pay else "") + (f" 수익률 {dy * 100:.1f}%" if dy else ""))
-        if maj is not None:
-            b["최대주주 지분"] = 10 if maj >= 40 else 5 if maj >= 30 else 0
-            if maj >= 30:
-                t.append(f"최대주주 {maj:.0f}%")
-        if holdco:
-            b["지주사"] = 10
-            t.append("지주사 (중복상장·주주평등)")
-        if fin:
-            t.append("금융")
-        if above120 is not None:
-            b["120일선 위"] = 5 if above120 else -5
-        fi = fl.get("int20")
-        if fi is not None:
-            b["20일 수급"] = 5 if fi >= 0.2 else -5 if fi <= -0.2 else 0
+            b["PBR 깊이"] = round(depth * 10, 1)
+            b["업종 내 저평가"] = round(rel * 10, 1)
+            b["순현금·유휴자산"] = 0 if nav_ratio is None else 20 if nav_ratio >= 0.5 else 15 if nav_ratio >= 0.3 else 10 if nav_ratio >= 0.1 else 5 if nav_ratio >= 0 else 0
+            perf = 0
+            perf += 0 if roe is None else 10 if roe >= 12 else 7 if roe >= 8 else 4 if roe >= 5 else -10 if roe < 0 else 0
+            perf += 0 if rg is None else 5 if rg >= 0.10 else 3 if rg >= 0 else 0
+            perf += 0 if om is None else 5 if om >= 0.10 else 3 if om >= 0.05 else -5 if om < 0 else 0
+            perf += 5 if fcf and fcf > 0 else 0
+            b["실적"] = perf
+            b["자사주"] = round(tre_pts(20), 1)
+            sh = (5 if (dy or 0) >= 0.04 else 3 if (dy or 0) >= 0.02 else 0) + (3 if hd else 0) + \
+                 (2 if hd and _f(hd.get("div_growth")) and _f(hd.get("div_growth")) > 0 else 0)
+            b["주주환원"] = min(10, sh)
+            b["정책 명단"] = (3 if krx_lp else 0) + (2 if best else 0)
         score = max(0.0, min(100.0, sum(b.values())))
-        e = earn.get(("KR", c["code"]))
-        rows.append({**base(c), "score": round(score, 1), "pbr": round(pbr, 3), "roe": roe, "per": per, "treasury_pct": tre,
-                     "major_pct": maj, "payout": pay, "div_yield": dy, "holdco": holdco, "fin": fin, "above120": above120,
-                     "int20": fi, "tv20": tv20, "breakdown": b, "tags": t, "earnings": e, "has_policy": bool(p)})
+        if roe is not None and roe >= 8 and pbr < 0.8: t.append(f"ROE {roe:.1f}%·PBR {pbr:.2f}")
+        if nc_ratio is not None and nc_ratio >= 0.3: t.append(f"순현금 시총의 {nc_ratio * 100:.0f}%")
+        if nav_ratio is not None and nc_ratio is not None and nav_ratio - nc_ratio >= 0.2:
+            t.append(f"유휴자산 포함 시총의 {nav_ratio * 100:.0f}%")
+        if tre is not None and tre >= 5: t.append(f"자사주 {tre:.1f}%")
+        if rg is not None and rg >= 0.10: t.append(f"매출 +{rg * 100:.0f}%")
+        if krx_lp: t.append("거래소 저PBR 공표")
+        if hd: t.append("밸류업 고배당")
+        if best: t.append(f"밸류업 우수({best.get('award', '')})")
+        if holdco: t.append("지주사")
+        if roe is not None and roe < 0: t.append("적자")
+        rows.append({**base(c), "group": "금융" if is_fin else "비금융", "score": round(score, 1), "pbr": round(pbr, 3),
+                     "sec_pbr_pct": round(sp * 100, 0) if sp is not None else None, "roe": roe, "per": per,
+                     "nc_ratio": nc_ratio, "nav_ratio": nav_ratio, "rev_growth": rg, "op_margin": om, "fcf_pos": bool(fcf and fcf > 0),
+                     "treasury_pct": tre, "major_pct": maj, "payout": pay if pay is not None else _f((hd or {}).get("payout")),
+                     "div_yield": dy, "holdco": holdco, "fin": is_fin, "above120": above120, "int20": fl.get("int20"),
+                     "krx_lowpbr": bool(krx_lp), "valueup_hdiv": bool(hd), "valueup_best": (best or {}).get("award"),
+                     "tv20": tv20, "breakdown": b, "tags": t, "earnings": earn.get(("KR", code)), "has_policy": bool(p),
+                     "has_cash": p.get("cash") is not None})
     rows.sort(key=lambda r: -r["score"])
-    return rows[:150]
+    return [r for r in rows if r["group"] == "비금융"][:150] + [r for r in rows if r["group"] == "금융"][:60]
+
+
+def attach_sector_val(ctxs: list[dict], kr_secval: dict):
+    """업종 평균(중앙값) PER·PBR 대비 배수와 '업종 보정 계수'를 fund 에 붙임.
+    국내: KRX 전 종목(업종 분류·PER·PBR) 기준 / 미국 또는 KRX 실패 시: 분석 유니버스 안 같은 업종(4종목 이상) 기준.
+    보정 계수 pe_k = 시장 중앙 PER ÷ 업종 중앙 PER (0.5~2.0) → 위원회의 'PER ≤15' 같은 절대 기준에 업종 차이를 반영."""
+    for mk in ("KR", "US"):
+        sub = [c for c in ctxs if c["market"] == mk]
+        if not sub:
+            continue
+        if mk == "KR" and kr_secval.get("sectors"):
+            stats, mkt, src = kr_secval["sectors"], kr_secval.get("market") or {}, "KRX 전 종목"
+        else:
+            df = pd.DataFrame([{"sec": c.get("sector") or "", "per": c["fund"].get("per"), "pbr": c["fund"].get("pbr")} for c in sub])
+            df["per"] = df["per"].where((df["per"] > 0) & (df["per"] < 200))
+            df["pbr"] = df["pbr"].where(df["pbr"] > 0)
+            stats = {sec: {"per": g["per"].median(), "pbr": g["pbr"].median(), "n": int(g["per"].notna().sum())}
+                     for sec, g in df.groupby("sec") if sec and g["per"].notna().sum() >= 4}
+            mkt, src = {"per": df["per"].median(), "pbr": df["pbr"].median()}, "분석 유니버스"
+        mp, mb = _f(mkt.get("per")), _f(mkt.get("pbr"))
+        for c in sub:
+            f, st = c["fund"], stats.get(c.get("sector") or "") or {}
+            sp, sb = _f(st.get("per")), _f(st.get("pbr"))
+            per, pbr = f.get("per"), f.get("pbr")
+            f["sec_per"], f["sec_pbr"], f["mkt_per"], f["mkt_pbr"], f["sec_src"] = sp, sb, mp, mb, src if st else "시장"
+            f["per_rel"] = per / (sp or mp) if per and per > 0 and (sp or mp) else None
+            f["pbr_rel"] = pbr / (sb or mb) if pbr and pbr > 0 and (sb or mb) else None
+            f["pe_k"] = float(np.clip(mp / sp, 0.5, 2.0)) if mp and sp else 1.0
+            f["pb_k"] = float(np.clip(mb / sb, 0.5, 2.0)) if mb and sb else 1.0
+
+
+def lowpbr_track(rows: list[dict], ctxs: list[dict], raw: dict, t0) -> dict:
+    """정책 저PBR 점수 검증: 매주 첫 실행에서 금융·비금융 상위 20종목(동일가중)을 기록하고
+    지금까지·3개월(63거래일)·6개월(126거래일) 수익률을 코스피와 비교. state/lowpbr_track.json 에 누적."""
+    path = os.path.join(C.STATE_DIR, "lowpbr_track.json")
+    st = read_json(path, {}) or {}
+    cohorts = st.get("cohorts", [])
+    iso = t0.isocalendar()
+    wk, today = f"{iso[0]}-W{iso[1]:02d}", t0.strftime("%Y-%m-%d")
+    kospi = raw.get("KOSPI")
+    kospi = kospi.dropna() if kospi is not None else None
+    for g in ("비금융", "금융"):
+        if any(c["week"] == wk and c["group"] == g for c in cohorts):
+            continue
+        top = [r for r in rows if r.get("group") == g][:20]
+        if len(top) >= 5:
+            cohorts.append({"week": wk, "date": today, "group": g,
+                            "bench0": float(kospi.iloc[-1]) if kospi is not None and len(kospi) else None,
+                            "picks": [[r["code"], r["name"], r["price"], r["score"]] for r in top]})
+    st["cohorts"] = cohorts[-120:]
+    write_json(path, st)
+    px = {c["code"]: c["df"]["close"] for c in ctxs if c["market"] == "KR"}
+
+    def at(series, d0, n):
+        s2 = series[series.index > pd.Timestamp(d0)]
+        return float(s2.iloc[n - 1]) if len(s2) >= n else None
+    out = []
+    for c in cohorts:
+        rets = {"now": [], "3m": [], "6m": []}
+        for code, _, p0, _ in c["picks"]:
+            s = px.get(code)
+            if s is None or not p0:
+                continue
+            rets["now"].append(float(s.iloc[-1]) / p0 - 1)
+            for k, n in (("3m", 63), ("6m", 126)):
+                v = at(s, c["date"], n)
+                if v is not None:
+                    rets[k].append(v / p0 - 1)
+        b0 = c.get("bench0")
+        bn = float(kospi.iloc[-1]) / b0 - 1 if b0 and kospi is not None and len(kospi) else None
+        b3 = (at(kospi, c["date"], 63) or 0) / b0 - 1 if b0 and kospi is not None and at(kospi, c["date"], 63) else None
+        b6 = (at(kospi, c["date"], 126) or 0) / b0 - 1 if b0 and kospi is not None and at(kospi, c["date"], 126) else None
+        avg = lambda x: float(np.mean(x)) if x else None
+        out.append({"week": c["week"], "date": c["date"], "group": c["group"], "n": len(c["picks"]),
+                    "ret": avg(rets["now"]), "bench": bn, "ret3m": avg(rets["3m"]), "bench3m": b3,
+                    "ret6m": avg(rets["6m"]), "bench6m": b6, "names": [p[1] for p in c["picks"][:5]]})
+    out.sort(key=lambda r: (r["date"], r["group"]), reverse=True)
+    summ = {}
+    for g in ("비금융", "금융"):
+        for k, bk in (("ret3m", "bench3m"), ("ret6m", "bench6m")):
+            ex = [r[k] - r[bk] for r in out if r["group"] == g and r[k] is not None and r[bk] is not None]
+            summ[f"{g}_{k}"] = {"n": len(ex), "avg_excess": float(np.mean(ex)) if ex else None,
+                                "hit": float(np.mean([e > 0 for e in ex])) if ex else None}
+    return {"generated": today, "cohorts": out, "summary": summ}
 
 
 def pct_rank(values: pd.Series, higher_better=True) -> pd.Series:
@@ -235,7 +388,12 @@ def collect():
     fin = {("KR", c): v for c, v in data_fin.collect("KR", list(kr_px.keys())).items()}
     fin.update({("US", c): v for c, v in data_fin.collect("US", list(us_px.keys()), us_fund).items()})
     fin_q = {("US", c): q for c, q in data_fin.cached_quarters("US").items()}
-    kr_sectors = safe(data_kr.sectors, {}, "국내 업종")
+    kr_secval = safe(data_kr.sector_val, {}, "KRX 업종·PER") or {}
+    kr_sectors = {k: v[0] for k, v in (kr_secval.get("map") or {}).items() if v and v[0]}
+    if len(kr_sectors) < 100:
+        kr_sectors = safe(data_kr.sectors, {}, "국내 업종") or {}
+        if len(kr_sectors) < 100:
+            log.warning("국내 업종 분류를 받지 못함 (KRX·네이버 모두 실패) → 업종 상대가치는 시장 기준으로 대체")
     earnings = {}
     now_ts = now_kst().timestamp()
     for code, info in (us_fund or {}).items():
@@ -254,7 +412,7 @@ def collect():
         kr_policy = {}
     return dict(macro=macro, macro_raw=macro_raw, kr_uni=kr_uni, kr_px=kr_px, kr_fl=kr_fl, us_uni=us_uni, us_px=us_px,
                 us_fund=us_fund, f13=f13, etf=etf, fin=fin, mode="LIVE", kr_sectors=kr_sectors, earnings=earnings, fin_q=fin_q,
-                kr_policy=kr_policy)
+                kr_policy=kr_policy, kr_secval=kr_secval)
 
 
 def build():
@@ -308,8 +466,15 @@ def build():
                 f["roe"] = _f(p0.get("roe")) * 100
             if bps and bps > 0:
                 f["pbr"] = c["price"] / bps
+        if c["market"] == "KR":   # DART 값이 없으면 KRX 전 종목 PER·PBR로 보충
+            kv = ((d.get("kr_secval") or {}).get("map") or {}).get(c["code"])
+            if kv:
+                f["per"] = f.get("per") or kv[1]
+                f["pbr"] = f.get("pbr") or kv[2]
+                f["div_krx"] = kv[3]
         c["chg1d"] = float(df["close"].iloc[-1] / df["close"].iloc[-2] - 1)
         c["r3m"], c["r6m"], c["r12m"] = ret(df["close"], 63), ret(df["close"], 126), ret(df["close"], 250)
+    attach_sector_val(ctxs, d.get("kr_secval") or {})
     for mk in ("KR", "US"):
         sub = [c for c in ctxs if c["market"] == mk]
         if not sub:
@@ -413,8 +578,9 @@ def build():
         sub = [c for c in ctxs if c["market"] == mk]
         fdf = pd.DataFrame([c["fund"] for c in sub])
         if len(sub):
-            pos_per = fdf["per"].where(fdf["per"] > 0)
-            pos_pbr = fdf["pbr"].where(fdf["pbr"] > 0)
+            # 업종 상대: 업종 중앙값 대비 배수로 순위 (업종 정보가 없으면 시장 중앙값 대비)
+            pos_per = fdf["per_rel"].where(fdf["per"] > 0) if "per_rel" in fdf else fdf["per"].where(fdf["per"] > 0)
+            pos_pbr = fdf["pbr_rel"].where(fdf["pbr"] > 0) if "pbr_rel" in fdf else fdf["pbr"].where(fdf["pbr"] > 0)
             ranks = {"per": pct_rank(pos_per, False).fillna(0), "pbr": pct_rank(pos_pbr, False).fillna(0),
                      "roe": pct_rank(fdf["roe"], True).fillna(0)}
         for i, c in enumerate(sub):
@@ -425,6 +591,11 @@ def build():
             v = safe(lambda: value.score(c, {k: float(ranks[k].iloc[i]) for k in ranks}), None, f"value {c['code']}")
             if v:
                 v["tv20"] = float((c["df"]["close"] * c["df"]["volume"]).tail(20).mean())
+                fu = c["fund"]
+                v.update({k: fu.get(k) for k in ("sec_per", "sec_pbr", "per_rel", "pbr_rel", "mkt_per", "sec_src")})
+                v["tags"] = [t for t in v.get("tags", []) if t not in ("PER<8", "PBR<0.8")]
+                if fu.get("per_rel") and fu["per_rel"] < 0.7: v["tags"].append(f"업종 PER의 {fu['per_rel']:.1f}배")
+                if fu.get("pbr_rel") and fu["pbr_rel"] < 0.7: v["tags"].append(f"업종 PBR의 {fu['pbr_rel']:.1f}배")
                 out["value"].append(post_filter({**b, **v}, mk))
             # 수급현황(국내 전용): 신호·손절가 없이 외국인·기관 순매수/순매도 강도만 집계
             if mk == "KR":
@@ -433,7 +604,11 @@ def build():
                     out["flow"].append({**b, **fs})
     out["flow"] = flow_rank(out["flow"], earn)
     out["lowpbr"] = lowpbr_screen([c for c in ctxs if c["market"] == "KR"], d.get("kr_policy") or {},
-                                  {r["code"]: r for r in out["flow"]}, base, earn)
+                                  {r["code"]: r for r in out["flow"]}, base, earn, d.get("fin"), d.get("kr_secval") or {})
+    if d["mode"] == "LIVE" or os.environ.get("QD_PAPER_DEMO"):
+        lpt = safe(lambda: lowpbr_track(out["lowpbr"], ctxs, d["macro_raw"], t0), None, "저PBR 추적")
+        if lpt:
+            write_json(os.path.join(C.DATA_DIR, "lowpbr_track.json"), lpt)
     for k in ("trend", "value"):
         rows = sorted(out[k], key=lambda r: -r["buy"])
         keep = []
@@ -473,10 +648,12 @@ def build():
     for c in ctxs:
         periods = d["fin"].get((c["market"], c["code"]))
         agents, snap = committee.evaluate(periods, c["price"], c["market"],
-                                          committee.is_financial(c["name"], c["sector"] if c["market"] == "US" else ""))
+                                          committee.is_financial(c["name"], c["sector"] or ""), c["fund"])
         com_rows.append({"code": c["code"], "name": c["name"], "market": c["market"], "exchange": c["exchange"],
                          "sector": c["sector"], "price": c["price"], "chg1d": c["chg1d"], "agents": agents,
-                         "pe": snap["pe"] if snap else None, "pb": snap["pb"] if snap else None,
+                         "pe": snap["pe_raw"] if snap else None, "pb": snap["pb_raw"] if snap else None,
+                         "pe_adj": snap["pe"] if snap else None, "sec_per": c["fund"].get("sec_per"),
+                         "sec_pbr": c["fund"].get("sec_pbr"), "per_rel": c["fund"].get("per_rel"),
                          "mcap": c["fund"].get("mcap"), "_periods": (periods or [])[:5]})
     com_rows.sort(key=lambda r: -sum(a["value"] for a in r["agents"].values()))
     if d["mode"] == "LIVE":
