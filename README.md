@@ -149,7 +149,8 @@ claude.ai 예약 작업이 평일 08:00 KST 에 이 저장소의 `state/alerts.j
 
 - 국내 종목 목록: 네이버 PC → 공공데이터포털 주식시세(`DATA_GO_KR_KEY`, 전 영업일 종가) → 네이버 모바일 API → KRX → 마지막 성공 캐시
 - 국내 일봉: 네이버 차트 → 공공데이터포털 → Yahoo(.KS/.KQ). 국내 지수: 네이버 → Yahoo(^KS11·^KQ11)
-- 국내 수급: **토스 수집기 파일(`state/toss_flows.json`, 집 PC 평일 16:00)** → 네이버 PC → 네이버 모바일 API
+- 국내 수급: **토스 수집기 파일(`state/toss_flows.json`, 집 PC 평일 16:00)** → KRX(pykrx, Secrets `KRX_ID`·`KRX_PW` 필요) → 네이버 모바일 API → 네이버 PC
+- KRX 수급: data.krx.co.kr 무료 계정 → GitHub Secrets에 `KRX_ID`·`KRX_PW` 등록. 없으면 KRX는 건너뛰고 네이버 모바일로 받음. 외국인 보유율은 KRX에 없어 캐시/네이버 값으로 유지
 - 국내 재무: DART(연간 3개년 + 최신 분기 TTM, 분기 실적 8분기) → 네이버. EPS 계정명을 못 찾으면 주식총수 API로 계산
 - 미국 재무: Yahoo 연간 + 분기 4개 합산 TTM. EPS 행이 없으면 순이익 ÷ 희석주식수
 - 미국 금리·물가·유동성: FRED API(키) → 美 재무부(명목·실질 금리) / BLS(CPI·고용·실업률) / 뉴욕연준(역레포) / 재무부 DTS(TGA) / 시카고연준(NFCI) → Yahoo
