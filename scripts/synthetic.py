@@ -210,3 +210,32 @@ def kr_policy(codes):
     return {c: {"treasury_pct": round(rnd.choice([0, 0, 1.5, 3, 6, 12]) + rnd.random(), 2), "major_pct": round(rnd.uniform(15, 60), 1),
                 "payout": round(rnd.uniform(0, 60), 1), "dps": rnd.choice([None, 500, 1000, 2500]),
                 "cash": rnd.uniform(1e11, 3e12), "debt": rnd.uniform(0, 2e12), "idle": rnd.uniform(0, 2e12), "issued": rnd.uniform(5e7, 3e8)} for c in codes}
+
+
+def inst13():
+    """데모: 13F 기관 2그룹 × 4펀드 × 4분기 합성 보유."""
+    import random
+    rnd = random.Random(13)
+    tick = ["AAPL", "MSFT", "NVDA", "AMZN", "GOOGL", "META", "AVGO", "TSM", "UBER", "V", "MA", "UNH", "LLY", "BKNG", "CPNG",
+            "HLT", "CMG", "QSR", "FNMA", "BRK-B", "OXY", "KO", "AXP", "SPOT", "NFLX", "CRM", "ORCL", "ADBE", "PDD", "BABA"]
+    names = {f"C{i:08d}": t for i, t in enumerate(tick)}
+    periods = ["2025-12-31", "2026-03-31", "2026-06-30", "2026-09-30"]
+    st, meta = {}, {}
+    for grp, funds in (("hedge", ["pershing", "thirdpoint", "tiger", "coatue"]), ("longonly", ["berkshire", "fmr", "dodgecox", "akre"])):
+        for k in funds:
+            meta[k] = {"group": grp, "label": k.title(), "cik": "0", "edgar_name": k.upper()}
+            hold = {cu: [rnd.uniform(1e8, 5e9), rnd.uniform(1e5, 1e7)] for cu in rnd.sample(list(names), 12)}
+            st[k] = {}
+            for p in periods:
+                nxt = {}
+                for cu, (v, sh) in hold.items():
+                    if rnd.random() < 0.12:
+                        continue
+                    f = rnd.choice([1, 1, 1.3, 0.7, 1.05])
+                    nxt[cu] = [v * f * rnd.uniform(0.9, 1.15), sh * f]
+                for cu in rnd.sample(list(names), 2):
+                    nxt.setdefault(cu, [rnd.uniform(1e8, 3e9), rnd.uniform(1e5, 5e6)])
+                hold = nxt
+                st[k][p] = {"acc": p, "filed": p, "eq": {c: list(v) for c, v in hold.items()},
+                            "opt": {rnd.choice(list(names)): [rnd.uniform(0, 5e8), rnd.uniform(0, 5e8)]}}
+    return {"state": st, "names": {c: n + " INC" for c, n in names.items()}, "meta": meta, "_tick": names}

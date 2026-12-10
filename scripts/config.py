@@ -90,6 +90,45 @@ GURU_13F = {
     "dalio": ("0001350694", "Bridgewater Associates", "레이 달리오"),
 }
 
+# ---------------- 13F 기관 포트폴리오 탭 (멀티매니저·인덱스 운용사 제외, 집중형 위주) ----------------
+# key: (CIK, 표시 이름, 이름 확인용 키워드)  ※ CIK 가 틀리면 실행 시 EDGAR 회사 검색으로 다시 찾음(state/inst13f_cik.json)
+INST_13F = {
+    "hedge": {
+        "pershing": ("0001336528", "Pershing Square (빌 애크먼)", "PERSHING SQUARE"),
+        "thirdpoint": ("0001040273", "Third Point (댄 로브)", "THIRD POINT"),
+        "baupost": ("0001061768", "Baupost (세스 클라만)", "BAUPOST"),
+        "appaloosa": ("0001656456", "Appaloosa (데이비드 테퍼)", "APPALOOSA"),
+        "tiger": ("0001167483", "Tiger Global", "TIGER GLOBAL"),
+        "coatue": ("0001135730", "Coatue", "COATUE"),
+        "viking": ("0001103804", "Viking Global", "VIKING GLOBAL"),
+        "lonepine": ("0001061165", "Lone Pine", "LONE PINE"),
+        "elliott": ("0001791786", "Elliott (폴 싱어)", "ELLIOTT INVESTMENT"),
+        "soros": ("0001029160", "Soros Fund", "SOROS FUND"),
+        "duquesne": ("0001536411", "Duquesne (드러켄밀러)", "DUQUESNE FAMILY"),
+        "greenlight": ("0001079114", "Greenlight (데이비드 아인혼)", "GREENLIGHT CAPITAL"),
+        "valueact": ("0001418814", "ValueAct", "VALUEACT"),
+        "trian": ("0001345471", "Trian (넬슨 펠츠)", "TRIAN"),
+        "d1": ("0001747057", "D1 Capital", "D1 CAPITAL"),
+        "altimeter": ("0001541617", "Altimeter", "ALTIMETER"),
+    },
+    "longonly": {
+        "berkshire": ("0001067983", "Berkshire Hathaway", "BERKSHIRE HATHAWAY"),
+        "fmr": ("0000315066", "Fidelity (FMR)", "FMR"),
+        "capital_gi": ("0001422848", "Capital Research Global Investors", "CAPITAL RESEARCH"),
+        "capital_wi": ("0001422849", "Capital World Investors", "CAPITAL WORLD"),
+        "troweprice": ("0000080255", "T. Rowe Price", "PRICE T ROWE"),
+        "wellington": ("0000902219", "Wellington Management", "WELLINGTON MANAGEMENT"),
+        "dodgecox": ("0000200217", "Dodge & Cox", "DODGE & COX"),
+        "bailliegifford": ("0001088875", "Baillie Gifford", "BAILLIE GIFFORD"),
+        "primecap": ("0000763212", "PRIMECAP", "PRIMECAP"),
+        "harris": ("0000813917", "Harris Associates (Oakmark)", "HARRIS ASSOCIATES"),
+        "fundsmith": ("0001569205", "Fundsmith (테리 스미스)", "FUNDSMITH"),
+        "akre": ("0001112520", "Akre Capital", "AKRE CAPITAL"),
+    },
+}
+INST_13F_FROM = "2025-01-01"     # 이 날짜 이후 분기말(2025Q1~)부터 보관
+INST_13F_PER_RUN = int(os.environ.get("INST13F_BUDGET", "20"))   # 정기 실행에서 새로 받는 공시 최대 수 (첫 채움은 inst13f 워크플로가 담당)
+
 # ---------------- 필터 ----------------
 MIN_TRADING_VALUE = {"KR": 3e9, "US": 2e7}   # 20일 평균 거래대금 하한 (30억원 / 2천만달러)
 SECTOR_CAP = 0.40                            # 모의매매·백테스트·목표비중 계산 시 업종당 최대 비중

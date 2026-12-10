@@ -369,7 +369,7 @@ def collect():
                     ("US", us_uni["code"].iloc[0]): (pd.Timestamp.today() + pd.Timedelta(days=3)).strftime("%Y-%m-%d")}
         return dict(macro=macro, macro_raw=macro_raw, kr_uni=kr_uni, kr_px=kr_px, kr_fl=kr_fl, us_uni=us_uni, us_px=us_px,
                     us_fund=us_fund, f13=S.f13(), etf=S.etfs(), fin=fin, mode="DEMO", kr_sectors=kr_sectors, earnings=earnings,
-                    kr_policy=S.kr_policy(list(kr_px.keys())))
+                    kr_policy=S.kr_policy(list(kr_px.keys())), inst13=S.inst13())
 
     import data_13f, data_kr, data_macro, data_us
     macro, macro_raw = data_macro.collect()
@@ -379,6 +379,7 @@ def collect():
     us_px = data_us.prices(us_uni["code"].tolist())
     us_fund = data_us.fundamentals(list(us_px.keys()))
     f13 = safe(data_13f.collect, {}, "13F")
+    inst13 = safe(data_13f.collect_inst, {}, "13F 기관") or {}
     etf = data_us.prices(["SPY", "TLT", "IEF", "GLD", "DBC", "VOO", "VTI", "VXUS", "BND"])
     for code in ["069500", "304660", "148070", "132030", "261220", "360750"]:
         d = data_kr.ohlcv_one(code, "KOSPI")
@@ -412,7 +413,7 @@ def collect():
         kr_policy = {}
     return dict(macro=macro, macro_raw=macro_raw, kr_uni=kr_uni, kr_px=kr_px, kr_fl=kr_fl, us_uni=us_uni, us_px=us_px,
                 us_fund=us_fund, f13=f13, etf=etf, fin=fin, mode="LIVE", kr_sectors=kr_sectors, earnings=earnings, fin_q=fin_q,
-                kr_policy=kr_policy, kr_secval=kr_secval)
+                kr_policy=kr_policy, kr_secval=kr_secval, inst13=inst13)
 
 
 def build():
@@ -603,6 +604,26 @@ def build():
                 if fs:
                     out["flow"].append({**b, **fs})
     out["flow"] = flow_rank(out["flow"], earn)
+    # 13F 기관: 최신 분기에 여러 펀드가 함께 산·판 미국 종목은 추세·가치 표에 태그
+    ires = None
+    if d.get("inst13"):
+        import inst13f
+        ires = safe(lambda: inst13f.analyze(d["inst13"]), None, "13F 기관 분석")
+        if ires:
+            if d["mode"] == "LIVE":
+                import data_13f
+                tick = safe(lambda: data_13f.map_tickers(ires["cusips"]), {}, "13F 티커")
+            else:
+                tick = d["inst13"].get("_tick") or {}
+            ires = inst13f.fill_tickers(ires, tick or {})
+            ires.update(generated=now_kst().strftime("%Y-%m-%d %H:%M"),
+                        labels={"hedge": "헤지펀드 (집중형)", "longonly": "장기·주식형 운용사"})
+            i_tags = inst13f.ticker_tags(ires)
+            for k in ("trend", "value"):
+                for r in out[k]:
+                    if r["market"] == "US" and r["code"] in i_tags:
+                        r["tags"] = r.get("tags", []) + i_tags[r["code"]]
+                        r["inst13"] = i_tags[r["code"]]
     out["lowpbr"] = lowpbr_screen([c for c in ctxs if c["market"] == "KR"], d.get("kr_policy") or {},
                                   {r["code"]: r for r in out["flow"]}, base, earn, d.get("fin"), d.get("kr_secval") or {})
     if d["mode"] == "LIVE" or os.environ.get("QD_PAPER_DEMO"):
@@ -834,6 +855,8 @@ def build():
             h["value_buy"] = (vmap.get(key) or {}).get("buy")
             h["in_universe"] = key in by_key
             h["price"] = by_key[key]["price"] if key in by_key else None
+    if ires:
+        write_json(os.path.join(C.DATA_DIR, "inst13f.json"), ires)
     write_json(os.path.join(C.DATA_DIR, "gurus.json"), {
         "info": gurus.GURU_INFO, "f13": d["f13"], "screens": screens, "top_sectors": sec_rank[:6],
         "all_weather": gurus.all_weather(d["etf"], quad), "bogle": gurus.bogle_table(d["etf"]),

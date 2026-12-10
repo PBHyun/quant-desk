@@ -115,3 +115,154 @@ def collect(top=25) -> dict:
                 out[key] = cache[key]
     write_json(F13_CACHE, out)
     return out
+
+
+# ======================= 13F 기관 포트폴리오 탭 (헤지펀드 / 장기·주식형) =======================
+INST_STATE = os.path.join(C.STATE_DIR, "inst13f.json")         # {fund: {period: {"acc","filed","eq":{cusip:[value,shares]},"opt":{cusip:[put,call]}}}}
+INST_NAMES = os.path.join(C.STATE_DIR, "inst13f_names.json")   # cusip → 종목명
+INST_CIK = os.path.join(C.STATE_DIR, "inst13f_cik.json")       # key → 확인된 CIK
+
+
+def _submissions(cik: str) -> dict:
+    r = _sec().get(f"https://data.sec.gov/submissions/CIK{cik}.json", timeout=30)
+    if r.status_code != 200 or not r.text.lstrip().startswith("{"):
+        raise ValueError(f"SEC 응답 HTTP {r.status_code}")
+    return r.json()
+
+
+def _resolve_cik(key: str, cik: str, kw: str, cache: dict) -> tuple[str, dict]:
+    """설정 CIK 의 회사명이 키워드와 맞는지 확인. 틀리면 EDGAR 회사 검색(13F-HR 제출사)으로 다시 찾음."""
+    import re as _re
+    cik = cache.get(key) or cik
+    try:
+        j = _submissions(cik)
+        if kw.upper() in (j.get("name") or "").upper():
+            cache[key] = cik
+            return cik, j
+    except Exception:  # noqa: BLE001
+        pass
+    r = _sec().get("https://www.sec.gov/cgi-bin/browse-edgar", timeout=30, params={
+        "action": "getcompany", "company": kw, "type": "13F-HR", "dateb": "", "owner": "include", "count": "10", "output": "atom"})
+    ciks = _re.findall(r"<cik>(\d+)</cik>", r.text) or _re.findall(r"CIK=(\d{10})", r.text)
+    for c in ciks:
+        c = c.zfill(10)
+        try:
+            j = _submissions(c)
+        except Exception:  # noqa: BLE001
+            continue
+        if kw.upper() in (j.get("name") or "").upper() and "13F-HR" in (j.get("filings", {}).get("recent", {}).get("form") or []):
+            log.warning("13F %s: CIK %s → %s (%s) 로 다시 찾음", key, cik, c, j.get("name"))
+            cache[key] = c
+            return c, j
+        time.sleep(0.15)
+    raise ValueError(f"CIK 확인 실패 ({cik}, '{kw}')")
+
+
+def _all_13f(j: dict, cik: str, since: str) -> list[dict]:
+    """분기말(reportDate)별 마지막 13F-HR (정정 /A 제외). recent 에 없으면 과거 파일 페이지까지 확인."""
+    rows = []
+
+    def take(r):
+        for form, acc, rep, fd in zip(r.get("form", []), r.get("accessionNumber", []), r.get("reportDate", []), r.get("filingDate", [])):
+            if form == "13F-HR" and rep and rep >= since:
+                rows.append({"acc": acc, "period": rep, "filed": fd})
+    take(j["filings"]["recent"])
+    oldest = min((r["period"] for r in rows), default="9999")
+    if oldest > since[:4] + "-03-31":
+        for f in j["filings"].get("files", [])[:3]:
+            try:
+                take(_sec().get(f"https://data.sec.gov/submissions/{f['name']}", timeout=30).json())
+            except Exception:  # noqa: BLE001
+                pass
+    best = {}
+    for r in sorted(rows, key=lambda x: x["filed"]):
+        best[r["period"]] = r       # 같은 분기 여러 건이면 가장 늦게 낸 것
+    return [best[k] for k in sorted(best)]
+
+
+def _holdings_full(cik: str, acc: str, names: dict) -> tuple[dict, dict]:
+    """정보표 전체: 주식 {cusip: [가치$, 주식수]} · 옵션 {cusip: [풋$, 콜$]}."""
+    s = _sec()
+    base = f"https://www.sec.gov/Archives/edgar/data/{int(cik)}/{acc.replace('-', '')}"
+    idx = s.get(base + "/index.json", timeout=30).json()
+    xmls = [i for i in idx["directory"]["item"] if i["name"].lower().endswith(".xml") and "primary_doc" not in i["name"].lower()]
+    if not xmls:
+        raise ValueError("정보표 XML 없음")
+    big = max(xmls, key=lambda i: int(i.get("size") or 0))
+    time.sleep(0.15)
+    root = ET.fromstring(s.get(f"{base}/{big['name']}", timeout=120).content)
+    eq, opt = {}, {}
+    for it in root.iter():
+        if not it.tag.endswith("infoTable"):
+            continue
+        g = {c.tag.split("}")[-1]: (c.text or "").strip() for c in it.iter()}
+        cu = g.get("cusip", "").upper()
+        if not cu:
+            continue
+        try:
+            v = float(g.get("value") or 0)
+            sh = float(g.get("sshPrnamt") or 0)
+        except ValueError:
+            continue
+        names.setdefault(cu, g.get("nameOfIssuer", ""))
+        pc = g.get("putCall", "").upper()
+        if pc in ("PUT", "CALL"):
+            o = opt.setdefault(cu, [0.0, 0.0])
+            o[0 if pc == "PUT" else 1] += v
+        elif g.get("sshPrnamtType", "SH").upper() == "SH":
+            e = eq.setdefault(cu, [0.0, 0.0])
+            e[0] += v
+            e[1] += sh
+    return ({k: [round(v[0]), round(v[1])] for k, v in eq.items()},
+            {k: [round(v[0]), round(v[1])] for k, v in opt.items()})
+
+
+def collect_inst(budget: int | None = None) -> dict:
+    """설정된 펀드들의 2025Q1~ 분기별 13F 를 state 에 누적. 새 공시만 받고, 최신 분기부터(모든 펀드의 최근 2개 분기가 먼저 차도록)
+    실행당 budget 건까지. 정기 대시보드 실행은 적게(INST_13F_PER_RUN), 별도 워크플로(inst13f.yml)는 많이 받음."""
+    budget = C.INST_13F_PER_RUN if budget is None else budget
+    st = read_json(INST_STATE, {}) or {}
+    names = read_json(INST_NAMES, {}) or {}
+    cikc = read_json(INST_CIK, {}) or {}
+    meta, todo = {}, []
+    for grp, funds in C.INST_13F.items():
+        for key, (cik, label, kw) in funds.items():
+            try:
+                cik, j = _resolve_cik(key, cik, kw, cikc)
+                fl = _all_13f(j, cik, C.INST_13F_FROM)
+                meta[key] = {"group": grp, "label": label, "cik": cik, "edgar_name": j.get("name")}
+                have = st.setdefault(key, {})
+                for rank, f in enumerate(reversed(fl)):
+                    if have.get(f["period"], {}).get("acc") != f["acc"]:
+                        todo.append((rank, f["period"], key, cik, f))
+                time.sleep(0.15)
+            except Exception as e:  # noqa: BLE001
+                log.warning("13F 기관 %s 실패: %s", key, str(e)[:150])
+                if st.get(key):
+                    meta[key] = {"group": grp, "label": label, "cik": cik, "edgar_name": None}
+    todo.sort(key=lambda x: (x[0], x[1]))          # 펀드별 최신 분기(rank 0) → 그 전 분기 … 순서
+    done = 0
+    for rank, period, key, cik, f in todo[:max(budget, 0)]:
+        try:
+            eq, opt = _holdings_full(cik, f["acc"], names)
+            st[key][period] = {"acc": f["acc"], "filed": f["filed"], "eq": eq, "opt": opt}
+            done += 1
+            log.info("13F %s %s: %d 종목", key, period, len(eq))
+            time.sleep(0.2)
+        except Exception as e:  # noqa: BLE001
+            log.warning("13F 기관 %s %s 정보표 실패: %s", key, period, str(e)[:150])
+    if done or not os.path.exists(INST_STATE):
+        write_json(INST_STATE, st)
+        write_json(INST_NAMES, names)
+    write_json(INST_CIK, cikc)
+    log.info("13F 기관: %d곳 · 이번에 %d건 받음 · 남은 공시 %d건", len(meta), done, max(len(todo) - done, 0))
+    return {"state": st, "names": names, "meta": meta}
+
+
+def map_tickers(cusips: list[str], limit: int = 400) -> dict:
+    """OpenFIGI 로 CUSIP→티커 (캐시 없는 것만, 실행당 limit 개)."""
+    cache = read_json(CUSIP_CACHE, {}) or {}
+    todo = [c for c in dict.fromkeys(cusips) if c not in cache][:limit]
+    if todo:
+        _map_cusips(todo)
+    return read_json(CUSIP_CACHE, {}) or {}

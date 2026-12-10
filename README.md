@@ -238,3 +238,10 @@ S&P500(위키) + 나스닥100(위키 → Nasdaq 목록 대체) 외에, Nasdaq �
 - 가치투자: 저PER·저PBR 순위를 '업종 중앙값 대비 배수'로 매김. 표에 업종 중앙값과 배수 표시
 - AI 위원회: 거장 규칙의 PER·PBR 기준(예: 그레이엄 PER ≤15)을 업종 보정치로 판단 — 보정 PER = 원 PER × (시장 중앙 PER ÷ 업종 중앙 PER), 보정 계수 0.5~2.0. 근거 문장에 원 PER·업종·시장 중앙값 함께 표시. 과거 백테스트는 보정 없이 계산
 - 정책 저PBR 점수 검증: 매주 금융·비금융 상위 20종목을 `state/lowpbr_track.json`에 기록하고 3·6개월 코스피 대비 성과를 성과·모의매매 탭에 표시
+
+## 28. 13F 기관 포트폴리오 탭
+
+- 대상(`config.INST_13F`): 헤지펀드(집중형) 16곳 — Pershing Square, Third Point, Baupost, Appaloosa, Tiger Global, Coatue, Viking, Lone Pine, Elliott, Soros, Duquesne, Greenlight, ValueAct, Trian, D1, Altimeter / 장기·주식형 12곳 — Berkshire, Fidelity(FMR), Capital Research·Capital World, T. Rowe Price, Wellington, Dodge & Cox, Baillie Gifford, PRIMECAP, Harris(Oakmark), Fundsmith, Akre. 멀티매니저·인덱스 운용사 제외
+- 수집: 2025Q1~ 분기별 13F-HR 정보표 전체(주식 {CUSIP: [가치, 주식수]}, 옵션 풋·콜 분리)를 `state/inst13f.json`에 누적. CIK 가 틀리면 EDGAR 회사 검색으로 다시 찾아 `state/inst13f_cik.json`에 저장
+- 별도 워크플로 `.github/workflows/inst13f.yml`(매일 03:10 KST, 새 공시만, 1회 최대 250건). 처음 한 번은 수동 실행. 정기 대시보드 실행은 최대 20건만 받음(`INST13F_BUDGET`)
+- 화면: 그룹(헤지펀드/장기·주식형) × 분기 선택 → ① 여러 펀드가 함께 산·판 종목(신규·주식 수 ±20%), 의견 갈린 종목 ② 주목할 변화 — 헤지펀드: 비중 2%↑ 신규·청산, ±3%p 급증·급감 / 장기·주식형: 금액 $5억↑ 신규·청산·순매수·순매도, 보유 펀드 수 변화 ③ 펀드별 상위 10·분기별 비중·회전율·옵션 ④ 옵션: 여러 펀드가 풋/콜(기초자산 명목가)을 새로 사거나 20% 이상 늘린 종목(풋은 같은 펀드가 주식도 보유하면 '헤지', 아니면 '하락 베팅'), 청산한 종목. 최신 분기에 2곳 이상 함께 산·판 미국 종목은 추세·가치 표에 '13F 헤지펀드 3곳 매수(26Q3)' 같은 태그. ⚑ = Quant Desk 매수·관심 신호

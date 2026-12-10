@@ -1,6 +1,6 @@
 /* Quant Desk front-end (vanilla JS) */
 const D = {};               // loaded data
-const UI = {mk: 'ALL', sig: 'ALL', sort: 'buy', q: '', min: 0, guru: 'buffett', cap: 'ALL', fside: 'BUY', fper: '5', fonly: false, frun: 'both', lp: '1.0', lpk: 'ALL', lpg: '비금융'};
+const UI = {mk: 'ALL', sig: 'ALL', sort: 'buy', q: '', min: 0, guru: 'buffett', cap: 'ALL', fside: 'BUY', fper: '5', fonly: false, frun: 'both', lp: '1.0', lpk: 'ALL', lpg: '비금융', ig: 'hedge', iq: '', iv: 'cons', ifund: ''};
 // 시가총액 구간: 미국 초대형 ≥2,000억$ · 대형 ≥100억$ · 중형 ≥20억$ · 소형 <20억$ / 국내 대형 ≥10조 · 중형 ≥1조 · 소형 <1조
 function capBucket(r) {
   const m = r.mcap; if (!m || !isFinite(m)) return '미확인';
@@ -25,7 +25,7 @@ const sigColor = s => s >= 0.5 ? 'var(--good)' : s > 0 ? '#7bd88f' : s === 0 ? '
 
 async function load() {
   const get = n => fetch(`data/${n}.json?t=${Date.now()}`).then(r => r.ok ? r.json() : null).catch(() => null);
-  [D.meta, D.macro, D.strat, D.gurus, D.track, D.com, D.paper, D.comPrev, D.bt, D.alerts, D.sg, D.lpt] = await Promise.all(['meta', 'macro', 'strategies', 'gurus', 'tracker', 'committee', 'paper', 'committee_prev', 'backtest', 'alerts', 'sigtest', 'lowpbr_track'].map(get));
+  [D.meta, D.macro, D.strat, D.gurus, D.track, D.com, D.paper, D.comPrev, D.bt, D.alerts, D.sg, D.lpt, D.i13] = await Promise.all(['meta', 'macro', 'strategies', 'gurus', 'tracker', 'committee', 'paper', 'committee_prev', 'backtest', 'alerts', 'sigtest', 'lowpbr_track', 'inst13f'].map(get));
   if (!D.meta) { $('#app').innerHTML = '<div class="empty">data/ 폴더가 없습니다. 먼저 scripts/build.py 를 실행하세요.</div>'; return; }
   $('#mode').textContent = D.meta.mode === 'LIVE' ? 'LIVE' : D.meta.mode === 'ERROR' ? '빌드 오류' : 'DEMO 데이터';
   $('#mode').className = 'badge ' + (D.meta.mode === 'LIVE' ? 'live' : 'demo');
@@ -64,7 +64,7 @@ try { if (localStorage.qdTheme === 'light') document.body.classList.add('light')
 function route() {
   const v = (location.hash || '#macro').slice(1);
   document.querySelectorAll('nav a').forEach(a => a.classList.toggle('on', a.getAttribute('href') === '#' + v));
-  const views = {macro: viewMacro, trend: () => viewStrat('trend'), value: () => viewStrat('value'), flow: viewFlow, lowpbr: viewLowPbr,
+  const views = {macro: viewMacro, trend: () => viewStrat('trend'), value: () => viewStrat('value'), flow: viewFlow, lowpbr: viewLowPbr, inst13: viewInst13,
     committee: viewCommittee, gurus: viewGurus, tracker: viewTracker, method: viewMethod};
   (views[v] || viewMacro)();
   window.scrollTo(0, 0);
@@ -494,6 +494,72 @@ function lptBlock() {
     ${T.cohorts.map(c => `<tr><td class="l">${c.date}</td><td class="l">${c.group}</td><td class="num ${cls(c.ret)}">${pct(c.ret, 1)}</td><td class="num ${cls(c.bench)}">${pct(c.bench, 1)}</td>
       <td class="num ${cls(c.ret - c.bench)}">${isNum(c.ret) && isNum(c.bench) ? pct(c.ret - c.bench, 1) : '-'}</td><td class="num ${cls(c.ret3m)}">${pct(c.ret3m, 1)}</td><td class="num hm">${pct(c.bench3m, 1)}</td>
       <td class="num ${cls(c.ret6m)}">${pct(c.ret6m, 1)}</td><td class="num hm">${pct(c.bench6m, 1)}</td><td class="l hm small">${(c.names || []).map(esc).join(', ')}</td></tr>`).join('')}</tbody></table></div>`;
+}
+
+/* ---------------- 13F 기관 포트폴리오 ---------------- */
+function viewInst13() {
+  const I = D.i13;
+  if (!I?.groups) return $('#app').innerHTML = '<h2>13F 기관 포트폴리오</h2><div class="empty">다음 정기 실행부터 생성됩니다. (첫 실행은 펀드·분기 공시를 나눠 받아 2~4회 실행에 걸쳐 채워집니다)</div>';
+  const G = I.groups[UI.ig] || {periods: [], quarters: {}, funds: []};
+  const qs = G.periods || [];
+  if (!qs.includes(UI.iq)) UI.iq = qs[qs.length - 1] || '';
+  const Q = G.quarters?.[UI.iq] || {};
+  const qn = p => p ? `${p.slice(0, 4)}Q${Math.ceil(+p.slice(5, 7) / 3)}` : '-';
+  const sig = typeof qdSignals === 'function' ? qdSignals() : {};
+  const flag = t => t && sig['US|' + t] ? ` <b style="color:var(--warn)" title="${esc(sig['US|' + t].join(', '))}">⚑</b>` : '';
+  const stock = r => `<b>${esc(r.ticker || '-')}</b>${flag(r.ticker)} <span class="dim small">${esc((r.name || '').slice(0, 28))}</span>`;
+  const wp = x => isNum(x) ? (x * 100).toFixed(1) + '%' : '-';
+  const usd = x => !isNum(x) ? '-' : Math.abs(x) >= 1e9 ? '$' + (x / 1e9).toFixed(1) + 'B' : '$' + (x / 1e6).toFixed(0) + 'M';
+  const who = arr => (arr || []).map(([f, a, w]) => `<span class="tag" title="비중 ${wp(w)}">${esc(f.split(' (')[0])} ${a}</span>`).join('');
+  const consT = (rows, side) => rows?.length ? `<div class="tablewrap"><table><thead><tr><th class="l">종목</th><th>${side === 'buy' ? '매수' : '매도'} 펀드</th><th>반대</th><th>보유 펀드<br><span class="dim small">전 분기→</span></th><th>${side === 'buy' ? '순매수' : '순매도'}(추정)</th><th class="l hm">펀드 (신규·증가 / 청산·감소)</th></tr></thead><tbody>
+    ${rows.map(r => `<tr><td class="l">${stock(r)}</td><td class="num"><b class="${side === 'buy' ? 'up' : 'down'}">${side === 'buy' ? r.n_buy : r.n_sell}</b></td><td class="num dim">${side === 'buy' ? r.n_sell : r.n_buy}</td>
+      <td class="num">${r.holders_prev}→<b>${r.holders}</b></td><td class="num ${side === 'buy' ? 'up' : 'down'}">${usd(side === 'buy' ? r.dv_buy : r.dv_sell)}</td><td class="l hm small">${who(side === 'buy' ? r.buy : r.sell)}</td></tr>`).join('')}</tbody></table></div>` : '<div class="empty">2곳 이상이 함께 움직인 종목이 없습니다.</div>';
+  const chgT = (rows, kind) => rows?.length ? `<div class="tablewrap"><table><thead><tr><th class="l">펀드</th><th class="l">종목</th><th>비중<br><span class="dim small">전→이번</span></th><th>비중 변화</th><th>금액<br><span class="dim small">전→이번</span></th><th>순매수(추정)</th></tr></thead><tbody>
+    ${rows.map(r => `<tr><td class="l small">${esc(r.fund)}</td><td class="l">${stock(r)}</td><td class="num">${wp(r.w0)}→<b>${wp(r.w1)}</b></td><td class="num ${cls(r.w1 - r.w0)}">${sgn((r.w1 - r.w0) * 100, 1)}%p</td>
+      <td class="num">${usd(r.v0)}→<b>${usd(r.v1)}</b></td><td class="num ${cls(r.dv)}">${usd(r.dv)}</td></tr>`).join('')}</tbody></table></div>` : '<div class="empty">해당 없음</div>';
+  const LO = UI.ig !== 'hedge';
+  const holdT = (rows) => rows?.length ? `<div class="tablewrap"><table><thead><tr><th class="l">종목</th><th>보유 펀드 수</th><th>변화</th></tr></thead><tbody>
+    ${rows.map(r => `<tr><td class="l">${stock(r)}</td><td class="num">${r.holders_prev}→<b>${r.holders}</b></td><td class="num ${cls(r.holders - r.holders_prev)}">${sgn(r.holders - r.holders_prev, 0)}</td></tr>`).join('')}</tbody></table></div>` : '<div class="empty">해당 없음</div>';
+  const views = [['cons', '함께 산·판 종목'], ['notable', '주목할 변화'], ['opt', '옵션 (풋·콜)'], ['funds', '펀드별 포트폴리오']];
+  const optT = (rows, k, amtk) => rows?.length ? `<div class="tablewrap"><table><thead><tr><th class="l">종목</th><th>펀드 수</th><th>명목가 합계</th><th class="l">펀드</th></tr></thead><tbody>
+    ${rows.map(r => `<tr><td class="l">${stock(r)}</td><td class="num"><b>${(r[k] || []).length}</b></td><td class="num">${usd(r[amtk])}</td><td class="l small">${(r[k] || []).map(([f, a, v, h]) => `<span class="tag" title="${usd(v)}" ${h === '하락 베팅' ? 'style="color:var(--down);border-color:var(--down)"' : ''}>${esc(f.split(' (')[0])} ${a}${h ? ' · ' + h : ''}</span>`).join('')}</td></tr>`).join('')}</tbody></table></div>` : '<div class="empty">해당 없음</div>';
+  let body = '';
+  if (UI.iv === 'cons') body = `<div class="grid g2"><div class="card"><h3>여러 펀드가 함께 <span class="up">산</span> 종목 <span class="small muted">신규 편입 또는 주식 수 +20%↑</span></h3>${consT(Q.cons_buy, 'buy')}</div>
+      <div class="card"><h3>여러 펀드가 함께 <span class="down">판</span> 종목 <span class="small muted">전량 매도 또는 주식 수 −20%↓</span></h3>${consT(Q.cons_sell, 'sell')}</div></div>
+      <div class="card" style="margin-top:12px"><h3>의견이 갈린 종목 <span class="small muted">2곳 이상 사고 2곳 이상 판 종목</span></h3>${consT(Q.contested, 'buy')}</div>`;
+  else if (UI.iv === 'opt') body = `<div class="note small" style="margin-bottom:10px">13F 옵션 값은 프리미엄이 아니라 <b>기초자산 명목가</b>(계약 주식 수 × 분기말 주가)입니다. 풋이 반드시 하락 베팅은 아니고 보유 주식의 헤지일 수 있습니다.</div>
+      <div class="grid g2"><div class="card"><h3>풋을 새로 사거나 늘린 종목 <span class="small muted">같은 펀드가 주식도 보유 = 헤지 추정 · 주식 없음 = <span class="down">하락 베팅</span></span></h3>${optT(Q.opt_put, 'puts', 'put_amt')}</div>
+      <div class="card"><h3>콜을 새로 사거나 늘린 종목 <span class="small muted">상승 베팅</span></h3>${optT(Q.opt_call, 'calls', 'call_amt')}</div></div>
+      <div class="card" style="margin-top:12px"><h3>옵션 청산 <span class="small muted">풋·콜 포지션을 정리한 종목</span></h3>${Q.opt_exit?.length ? `<div class="tablewrap"><table><thead><tr><th class="l">종목</th><th class="l">풋 청산</th><th class="l">콜 청산</th></tr></thead><tbody>
+        ${Q.opt_exit.map(r => `<tr><td class="l">${stock(r)}</td><td class="l small">${r.put_exit.map(([f]) => `<span class="tag">${esc(f.split(' (')[0])}</span>`).join('') || '-'}</td><td class="l small">${r.call_exit.map(([f]) => `<span class="tag">${esc(f.split(' (')[0])}</span>`).join('') || '-'}</td></tr>`).join('')}</tbody></table></div>` : '<div class="empty">해당 없음</div>'}</div>`;
+  else if (UI.iv === 'notable') body = `<div class="grid g2">
+      <div class="card"><h3>${LO ? '큰 금액 신규 편입 <span class="small muted">$5억 이상</span>' : '비중 큰 신규 편입 <span class="small muted">2% 이상</span>'}</h3>${chgT(Q.big_new)}</div>
+      <div class="card"><h3>${LO ? '큰 금액 전량 매도 <span class="small muted">$5억 이상</span>' : '비중 컸던 종목 전량 매도 <span class="small muted">2% 이상</span>'}</h3>${chgT(Q.big_exit)}</div>
+      <div class="card"><h3>${LO ? '대규모 순매수 <span class="small muted">+$5억 이상</span>' : '비중 급증 <span class="small muted">+3%p 이상</span>'}</h3>${chgT(Q.w_up)}</div>
+      <div class="card"><h3>${LO ? '대규모 순매도 <span class="small muted">−$5억 이상</span>' : '비중 급감 <span class="small muted">−3%p 이상</span>'}</h3>${chgT(Q.w_dn)}</div>
+      <div class="card"><h3>보유 펀드 수 증가</h3>${holdT(Q.holders_up)}</div>
+      <div class="card"><h3>보유 펀드 수 감소</h3>${holdT(Q.holders_down)}</div></div>`;
+  else {
+    const F = (G.funds || []).find(f => f.key === UI.ifund) || (G.funds || [])[0];
+    body = `<div class="seg" id="ifund" style="margin-bottom:10px;flex-wrap:wrap">${(G.funds || []).map(f => `<button data-v="${f.key}" class="${F && f.key === F.key ? 'on' : ''}" ${f.stale ? 'style="opacity:.6" title="최신 분기 공시 없음"' : ''}>${esc(f.label.split(' (')[0])}${f.stale ? ' ⏸' : ''}</button>`).join('')}</div>` + (F ? `
+      <div class="card"><h3>${esc(F.label)} <span class="small muted">${esc(F.edgar_name || '')} · ${qn(F.period)} (공시 ${esc(F.filed || '-')})</span>${F.stale ? ` <span class="tag" style="color:var(--warn)">마지막 공시 ${qn(F.period)} — 이후 13F 없음</span>` : ''}</h3>
+      <div class="plan"><div><small>13F 평가액</small><b>${usd(F.total)}</b></div><div><small>종목 수</small><b>${F.n_pos}</b></div><div><small>상위 10 비중</small><b>${wp(F.top10_w)}</b></div><div><small>분기 회전율</small><b>${wp(F.turnover)}</b></div></div>
+      <div class="tablewrap"><table><thead><tr><th class="l">종목</th><th>비중</th><th>평가액</th><th class="l">이번 분기</th><th>비중 변화</th><th class="l hm">분기별 비중 (${F.periods.map(qn).join(' → ')})</th></tr></thead><tbody>
+      ${F.top.map(r => `<tr><td class="l">${stock(r)}</td><td class="num"><b>${wp(r.w)}</b></td><td class="num">${usd(r.value)}</td><td class="l"><span class="tag ${r.act === '신규' || r.act === '증가' ? 'ok' : r.act === '감소' ? 's-매도' : ''}">${r.act}</span></td>
+        <td class="num ${cls(r.dw)}">${isNum(r.dw) ? sgn(r.dw * 100, 1) + '%p' : '-'}</td><td class="l hm small num">${r.hist.map(x => x ? (x * 100).toFixed(1) : '·').join(' → ')}</td></tr>`).join('')}</tbody></table></div>
+      ${F.options?.length ? `<div class="small" style="margin-top:8px"><b>옵션 포지션(명목가)</b> ${F.options.map(o => `<span class="tag">${esc(o.ticker || o.name)} 풋 ${usd(o.put)} · 콜 ${usd(o.call)}</span>`).join('')}</div>` : ''}</div>` : '<div class="empty">펀드 자료 없음</div>');
+  }
+  $('#app').innerHTML = `<h2>13F 기관 포트폴리오</h2>
+    <div class="note small" style="margin-bottom:10px">미국 SEC 13F(분기말 기준, <b>분기 종료 후 최대 45일 늦게</b> 공시)로 본 대형 운용사의 미국 상장 <b>롱 포지션</b> 변화입니다. 공매도·해외주식·채권은 빠지고, 옵션은 따로 표시합니다.
+      멀티매니저(Citadel·Millennium 등)와 인덱스 운용사(Vanguard·BlackRock 등)는 단기 회전·지수 추종이라 제외했습니다. 순매수 금액은 '주식 수 변화 × 분기말 가격' 추정치. ⚑ = Quant Desk 매수·관심 신호 종목.</div>
+    <div class="controls">
+      <div class="seg" id="ig">${Object.entries(I.labels || {}).map(([k, t]) => `<button data-v="${k}" class="${UI.ig === k ? 'on' : ''}">${t} <span class="dim">${(I.groups[k]?.funds || []).length}</span></button>`).join('')}</div>
+      <select id="iq">${qs.slice().reverse().map(p => `<option value="${p}" ${p === UI.iq ? 'selected' : ''}>${qn(p)} (전 분기 대비)</option>`).join('')}</select>
+      <div class="seg" id="iv">${views.map(([v, t]) => `<button data-v="${v}" class="${UI.iv === v ? 'on' : ''}">${t}</button>`).join('')}</div>
+      <span class="small muted">${UI.iv !== 'funds' ? `비교 가능한 펀드 ${Q.n_funds ?? 0}곳` : ''} · 생성 ${esc(I.generated || '')}</span>
+    </div>${G.missing?.length ? `<div class="small muted" style="margin-bottom:6px">아직 수집 전: ${G.missing.map(esc).join(', ')}</div>` : ''}${body}`;
+  for (const id of ['ig', 'iv', 'ifund']) if ($('#' + id)) $('#' + id).onclick = e => { const v = e.target.closest('button')?.dataset.v; if (v) { UI[id] = v; viewInst13(); } };
+  $('#iq').onchange = e => { UI.iq = e.target.value; viewInst13(); };
 }
 
 /* ---------------- 방법론 ---------------- */
