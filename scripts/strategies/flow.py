@@ -1,12 +1,13 @@
-"""수급 기반 단타(1~5일). frame_kr/frame_us 는 일자별 계산(검증 엔진과 공용), score_* 는 마지막 날.
+"""국내 수급현황 (status_kr) + 예전 수급단타 점수식(frame_kr/score_kr, 참고용으로 남김).
+수급현황은 매수·매도 '신호'를 내지 않고, 외국인·기관 순매수/순매도 강도가 큰 종목을 관심 종목으로 보여줌.
 국내: 외국인·기관 동반 순매수 연속일수, 순매수 강도(5일 순매수대금/20일 평균 거래대금), 외인보유율 변화,
+      순매수대금은 KRX 실제 금액(원)을 쓰고, 없는 날만 순매수량 × 종가로 추정,
       거래량 급증, 종가 위치(고가 근접), 추격 과열 회피.
-미국: 투자자별 데이터가 없으므로 거래량·OBV·종가강도 기반 '수급 프록시'."""
+"""
 import numpy as np
 import pandas as pd
 
 import config as C
-from indicators import obv
 from .levels import plan
 from .trend import _run_length
 
@@ -21,6 +22,14 @@ def _plan_cols(out, c, low, atr):
     out["rr"] = (out["target"] - c) / (c - stop)
 
 
+def _amt(fl: pd.DataFrame, col: str, qty: pd.Series, c: pd.Series) -> pd.Series:
+    """KRX 순매수대금이 있으면 그 값, 없으면 순매수량 × 종가 (예전 캐시·네이버 경로)."""
+    est = qty.fillna(0) * c
+    if col not in fl:
+        return est
+    return pd.to_numeric(fl[col], errors="coerce").where(lambda x: x.notna(), est).fillna(0)
+
+
 def frame_kr(df: pd.DataFrame, fl: pd.DataFrame, buy_cut: float | None = None) -> pd.DataFrame:
     fl = fl.reindex(df.index)
     c, h, l = df["close"], df["high"], df["low"]
@@ -29,7 +38,9 @@ def frame_kr(df: pd.DataFrame, fl: pd.DataFrame, buy_cut: float | None = None) -
     both = (fo > 0) & (ins > 0)
     combo = (fo.fillna(0) + ins.fillna(0)) > 0
     st_both, st_combo = _run_length(both & has), _run_length(combo & has)
-    net_val = (fo.fillna(0) + ins.fillna(0)) * c
+    fo_val = _amt(fl, "foreign_amt", fo, c)     # 외국인 순매수대금(원)
+    ins_val = _amt(fl, "inst_amt", ins, c)      # 기관 순매수대금(원)
+    net_val = fo_val + ins_val
     val5 = net_val.rolling(5).sum()
     tv20 = (c * df["volume"]).rolling(20).mean()
     intensity = (val5 / tv20).fillna(0)
@@ -59,8 +70,8 @@ def frame_kr(df: pd.DataFrame, fl: pd.DataFrame, buy_cut: float | None = None) -
     out["buy"], out["sell"] = B.sum(axis=1).clip(0, 100), S.sum(axis=1).clip(0, 100)
     out["streak_both"], out["intensity"], out["fr_chg"], out["vol_ratio"] = st_both, intensity, fr_chg, vr
     out["chg1"], out["chg5"], out["tv20"], out["has_flow"] = chg1, chg5, tv20, has
-    out["foreign_val5"] = (fo.fillna(0) * c).rolling(5).sum()
-    out["inst_val5"] = (ins.fillna(0) * c).rolling(5).sum()
+    out["foreign_val5"] = fo_val.rolling(5).sum()
+    out["inst_val5"] = ins_val.rolling(5).sum()
     _plan_cols(out, c, l, df["atr"])
     out["liquid"] = tv20 >= C.MIN_TRADING_VALUE["KR"]
     cut = buy_cut if buy_cut is not None else 65.0
@@ -68,44 +79,6 @@ def frame_kr(df: pd.DataFrame, fl: pd.DataFrame, buy_cut: float | None = None) -
     out["signal"] = np.select([(out["buy"] >= cut) & (out["sell"] < 25) & ok, (out["buy"] >= 50) & (out["sell"] < 35), out["sell"] >= 45],
                               ["매수", "관심", "매도"], "중립")
     out["candidate"] = (out["buy"] >= 50) & (out["sell"] < 35) & ok
-    out.attrs["B"], out.attrs["S"] = B, S
-    return out
-
-
-def frame_us(df: pd.DataFrame, rs_pct: pd.Series | None = None, buy_cut: float | None = None) -> pd.DataFrame:
-    c, h, l = df["close"], df["high"], df["low"]
-    ob = obv(df)
-    obv_break = ob >= ob.rolling(60, min_periods=20).max()
-    vr = df["volume"] / df["vol20"]
-    up_days = ((c.diff() > 0) & (df["volume"] > df["vol20"])).astype(int).rolling(10).sum()
-    dist_days = ((c.diff() < 0) & (df["volume"] > df["vol20"])).astype(int).rolling(10).sum()
-    pos = ((c - l) / (h - l)).where(h > l, 0.5)
-    chg5 = c / c.shift(5) - 1
-    rs = (rs_pct if rs_pct is not None else pd.Series(50.0, index=df.index)).reindex(df.index).fillna(50)
-    B = pd.DataFrame(index=df.index)
-    B["OBV 신고점"] = 18 * obv_break
-    B["거래량 급증"] = np.select([(vr >= 1.8) & (vr <= 6), vr > 1.3], [18, 9], 0)
-    B["매집일(상승+대량)"] = up_days.clip(upper=5) * 4
-    B["종가강도"] = np.select([pos > 0.75, pos > 0.5], [12, 6], 0)
-    B["추세위치"] = 7 * (c > df["ma5"]) + 7 * (c > df["ma20"])
-    B["상대강도"] = (10 * rs / 100).round(1)
-    B["추격과열 회피"] = np.where(chg5 < 0.15, 0, -15)
-    S = pd.DataFrame(index=df.index)
-    S["분산일(하락+대량)"] = dist_days.clip(upper=5) * 7
-    S["5일선 이탈"] = 15 * (c < df["ma5"])
-    S["윗꼬리 대량"] = 15 * ((vr > 2) & (pos < 0.35))
-    S["RSI 과열"] = 15 * (df["rsi"] > 80)
-    out = pd.DataFrame(index=df.index)
-    out["buy"], out["sell"] = B.sum(axis=1).clip(0, 100), S.sum(axis=1).clip(0, 100)
-    out["vol_ratio"], out["chg5"], out["up_days"], out["obv_break"] = vr, chg5, up_days, obv_break
-    tv20 = (c * df["volume"]).rolling(20).mean()
-    out["tv20"], out["dollar_vol"] = tv20, c * df["volume"]
-    _plan_cols(out, c, l, df["atr"])
-    out["liquid"] = tv20 >= C.MIN_TRADING_VALUE["US"]
-    cut = buy_cut if buy_cut is not None else 65.0
-    out["signal"] = np.select([(out["buy"] >= cut) & (out["sell"] < 25) & out["liquid"], (out["buy"] >= 50) & (out["sell"] < 35), out["sell"] >= 45],
-                              ["매수", "관심", "매도"], "중립")
-    out["candidate"] = (out["buy"] >= 50) & (out["sell"] < 35) & out["liquid"]
     out.attrs["B"], out.attrs["S"] = B, S
     return out
 
@@ -138,14 +111,37 @@ def score_kr(ctx: dict, buy_cut: float | None = None) -> dict | None:
     return _finish(ctx, fr, "KR", extra, tags)
 
 
-def score_us(ctx: dict, buy_cut: float | None = None) -> dict | None:
-    df = ctx["df"]
-    if len(df) < 60:
+def status_kr(ctx: dict) -> dict | None:
+    """국내 수급현황 한 줄: 외국인·기관 순매수대금(5·20일), 순매수 강도, 동반 연속일, 외인보유율 변화.
+    강도 = 순매수대금 ÷ 20일 평균 거래대금 (하루 거래대금의 몇 배를 순매수했는지). 매수·매도 신호는 만들지 않음."""
+    fl, df = ctx.get("flows"), ctx["df"]
+    if fl is None or len(fl) < 5 or len(df) < 25:
         return None
-    fr = frame_us(df, ctx.get("rs_series"), buy_cut)
-    r = fr.iloc[-1]
-    tags = []
-    if r["obv_break"]: tags.append("OBV 신고점")
-    if r["vol_ratio"] > 2: tags.append(f"거래량 {r['vol_ratio']:.1f}배")
-    if r["up_days"] >= 4: tags.append(f"매집일 {int(r['up_days'])}/10")
-    return _finish(ctx, fr, "US", {"dollar_vol": float(r["dollar_vol"]), "chg5": float(r["chg5"])}, tags)
+    fl = fl.reindex(df.index)
+    c = df["close"]
+    fo, ins = fl["foreign"], fl["inst"]
+    has = fo.notna() & ins.notna()
+    if not bool(has.iloc[-1]):
+        return None
+    fv, iv = _amt(fl, "foreign_amt", fo, c), _amt(fl, "inst_amt", ins, c)
+    tv20 = float((c * df["volume"]).rolling(20).mean().iloc[-1])
+    if not tv20 or tv20 != tv20:
+        return None
+    s5 = lambda x: float(x.tail(5).sum())
+    s20 = lambda x: float(x.tail(20).sum())
+    f5, i5, f20, i20 = s5(fv), s5(iv), s20(fv), s20(iv)
+    both_buy = _run_length((fo > 0) & (ins > 0) & has)
+    both_sell = _run_length((fo < 0) & (ins < 0) & has)
+    f_run = _run_length((fo > 0) & has) - _run_length((fo < 0) & has)    # +: 외국인 연속 순매수일, -: 연속 순매도일
+    i_run = _run_length((ins > 0) & has) - _run_length((ins < 0) & has)
+    fr = fl["foreign_ratio"].ffill()
+    frc = fr.iloc[-1] - fr.iloc[-20] if len(fr.dropna()) >= 2 and fr.iloc[-20] == fr.iloc[-20] else None
+    num = lambda v: None if v is None or v != v else round(float(v), 4)
+    return {"f_val5": f5, "i_val5": i5, "f_val20": f20, "i_val20": i20,
+            "int5": num((f5 + i5) / tv20), "int20": num((f20 + i20) / tv20),
+            "f_int5": num(f5 / tv20), "i_int5": num(i5 / tv20),
+            "both_run": int(both_buy.iloc[-1]) - int(both_sell.iloc[-1]),
+            "f_run": int(f_run.iloc[-1]), "i_run": int(i_run.iloc[-1]),
+            "fr": num(fr.iloc[-1]), "fr_chg20": num(frc), "tv20": tv20,
+            "chg5": num(c.iloc[-1] / c.iloc[-6] - 1) if len(c) > 6 else None,
+            "flow_asof": fl.index[has][-1].strftime("%Y-%m-%d")}

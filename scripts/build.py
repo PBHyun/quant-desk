@@ -48,15 +48,58 @@ def _f(x):
         return None
 
 
-def us_fund_norm(info: dict) -> dict:
+def us_fund_norm(info: dict, px: float | None = None) -> dict:
+    """Yahoo info 는 하루~이틀에 한 번 갱신되므로, 가격이 들어가는 지표(PER·PBR·시총·배당수익률·Fwd PER)는
+    이번 실행의 최신 종가로 다시 계산 (EPS·BPS·주식수·주당배당금은 info 값 사용)."""
     g = lambda k: _f(info.get(k)) if info else None
     roe, de, dy = g("returnOnEquity"), g("debtToEquity"), g("dividendYield")
-    return {"per": g("trailingPE") or g("forwardPE"), "pbr": g("priceToBook"), "roe": roe * 100 if roe is not None else None,
-            "de": de / 100 if de is not None else None, "fcf": g("freeCashflow"), "mcap": g("marketCap"),
+    eps, feps, bps, sh, dps = g("trailingEps"), g("forwardEps"), g("bookValue"), g("sharesOutstanding"), g("dividendRate")
+    px = _f(px)
+    live = lambda num, den: num / den if num and den and den > 0 else None
+    per = live(px, eps) if px else None
+    fpe = live(px, feps) if px else None
+    pbr = live(px, bps) if px else None
+    mcap = px * sh if px and sh else None
+    dyl = dps / px if px and dps else None
+    return {"per": per or g("trailingPE") or fpe or g("forwardPE"), "pbr": pbr or g("priceToBook"),
+            "roe": roe * 100 if roe is not None else None,
+            "de": de / 100 if de is not None else None, "fcf": g("freeCashflow"), "mcap": mcap or g("marketCap"),
             "eps_growth": g("earningsGrowth"), "q_eps_growth": g("earningsQuarterlyGrowth"), "rev_growth": g("revenueGrowth"),
             "op_margin": g("operatingMargins"), "inst": g("heldPercentInstitutions"),
-            "div": (dy / 100 if dy and dy > 0.2 else dy), "target": g("targetMeanPrice"), "fwd_pe": g("forwardPE"),
+            "div": dyl if dyl is not None else (dy / 100 if dy and dy > 0.2 else dy), "target": g("targetMeanPrice"),
+            "fwd_pe": fpe or g("forwardPE"),
             "ev_ebitda": g("enterpriseToEbitda"), "rec": g("recommendationMean")}
+
+
+FLOW_PICK = 25          # 순매수·순매도 강도 상·하위 몇 종목을 '관심'으로 표시할지
+FLOW_MIN_INT = 0.05     # 5일 순매수(도)대금이 20일 평균 하루 거래대금의 5% 미만이면 관심 표시 안 함
+
+
+def flow_rank(rows: list[dict], earn: dict) -> list[dict]:
+    """수급현황: 5일 순매수 강도 백분위(buy)와 '순매수 관심 / 순매도 관심 / 중립' 표시, 설명 태그."""
+    if not rows:
+        return rows
+    s = pd.Series([r["int5"] if r.get("int5") is not None else np.nan for r in rows])
+    pr = s.rank(pct=True) * 100
+    order = s.sort_values()
+    lo = set(order.index[:FLOW_PICK]) & set(s.index[s <= -FLOW_MIN_INT])
+    hi = set(order.index[::-1][:FLOW_PICK]) & set(s.index[s >= FLOW_MIN_INT])
+    for i, r in enumerate(rows):
+        r["buy"] = round(float(pr.iloc[i]), 1) if pr.iloc[i] == pr.iloc[i] else 0.0
+        r["sell"] = round(100 - r["buy"], 1)
+        r["signal"] = "순매수 관심" if i in hi else "순매도 관심" if i in lo else "중립"
+        t = []
+        if r["both_run"] >= 2: t.append(f"외인·기관 {r['both_run']}일 동반 순매수")
+        if r["both_run"] <= -2: t.append(f"외인·기관 {-r['both_run']}일 동반 순매도")
+        if abs(r["f_run"]) >= 5: t.append(f"외인 {abs(r['f_run'])}일 연속 {'순매수' if r['f_run'] > 0 else '순매도'}")
+        if abs(r["i_run"]) >= 5: t.append(f"기관 {abs(r['i_run'])}일 연속 {'순매수' if r['i_run'] > 0 else '순매도'}")
+        if r.get("fr_chg20") is not None and abs(r["fr_chg20"]) >= 0.5: t.append(f"외인보유율 20일 {r['fr_chg20']:+.1f}%p")
+        if r["tv20"] < C.MIN_TRADING_VALUE["KR"]: t.append("거래대금 적음")
+        e = earn.get(("KR", r["code"]))
+        if e:
+            r["earnings"] = e
+        r["tags"] = t
+    return sorted(rows, key=lambda r: -(r.get("int5") or 0))
 
 
 def pct_rank(values: pd.Series, higher_better=True) -> pd.Series:
@@ -173,7 +216,7 @@ def build():
         info = d["us_fund"].get(r["code"], {})
         ctxs.append({"code": r["code"], "name": (info or {}).get("shortName") or r.get("name") or r["code"], "market": "US",
                      "exchange": r.get("index", ""), "sector": r.get("sector") or (info or {}).get("sector") or "",
-                     "df": enrich(df), "flows": None, "fund": us_fund_norm(info)})
+                     "df": enrich(df), "flows": None, "fund": us_fund_norm(info, float(df["close"].iloc[-1]))})
     for c in ctxs:
         df = c["df"]
         c["price"] = float(df["close"].iloc[-1])
@@ -306,12 +349,13 @@ def build():
             if v:
                 v["tv20"] = float((c["df"]["close"] * c["df"]["volume"]).tail(20).mean())
                 out["value"].append(post_filter({**b, **v}, mk))
-            # 수급단타는 국내 전용: 미국은 외국인·기관 구분 데이터가 없고(거래량 대용치), 검증에서도 표본외 수익이 음수
+            # 수급현황(국내 전용): 신호·손절가 없이 외국인·기관 순매수/순매도 강도만 집계
             if mk == "KR":
-                fs = safe(lambda: flow.score_kr(c, cuts.get(f"flow_{mk}")), None, f"flow {c['code']}")
+                fs = safe(lambda: flow.status_kr(c), None, f"flow {c['code']}")
                 if fs:
-                    out["flow"].append(post_filter({**b, **fs}, mk))
-    for k in out:
+                    out["flow"].append({**b, **fs})
+    out["flow"] = flow_rank(out["flow"], earn)
+    for k in ("trend", "value"):
         rows = sorted(out[k], key=lambda r: -r["buy"])
         keep = []
         for mk in ("KR", "US"):
@@ -321,7 +365,7 @@ def build():
             keep += top_buy + top_sell
         out[k] = keep
     write_json(os.path.join(C.DATA_DIR, "strategies.json"),
-               {**out, "cuts": {f"{k}_{mk}": cuts.get(f"{k}_{mk}") for k, mk in (("trend", "KR"), ("trend", "US"), ("flow", "KR"))},
+               {**out, "cuts": {f"{k}_{mk}": cuts.get(f"{k}_{mk}") for k, mk in (("trend", "KR"), ("trend", "US"))},
                 "variants": {mk: (st_sig.get("variants") or {}).get(f"trend_{mk}") for mk in ("KR", "US")}, "market_ok": mkt_ok})
 
     # ---------- AI 직원 위원회 ----------

@@ -16,7 +16,7 @@ US_INCLUDE_SP500 = True
 US_INCLUDE_NDX = True
 US_EXTRA = ["TSM", "ASML", "ARM", "PLTR", "COIN", "MSTR", "HOOD", "RKLB", "SMCI", "IONQ", "OKLO", "SMR", "VRT"]
 # S&P500·NDX 밖 종목 자동 추가: Nasdaq 스크리너에서 거래소별 (시가총액 하한, 최대 개수) — 시총 큰 순
-US_SCREEN = {"nasdaq": (2_000_000_000, 300),   # 나스닥: 20억$ 이상 (소형 성장주 포함)
+US_SCREEN = {"nasdaq": (2_000_000_000, 200),   # 나스닥: 20억$ 이상 (소형 성장주 포함)
              "nyse": (10_000_000_000, 120)}    # NYSE: 100억$ 이상 (S&P500 밖 대형 해외 ADR 등)
 US_WATCHLIST_FILE = "config/us_watchlist.txt"   # 직접 추가할 미국 티커 (한 줄에 하나, # 뒤는 메모)
 PRICE_LOOKBACK_DAYS = 400     # 일봉 조회 기간(달력일) — 120일선 + 52주 계산에 충분

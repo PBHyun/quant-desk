@@ -161,25 +161,57 @@ def _info(t: str) -> dict:
     return {k: info.get(k) for k in FUND_FIELDS}
 
 
+INFO_PER_RUN = 400        # 한 번 실행에 Yahoo info 를 새로 받는 최대 종목 수 (오래된 것부터)
+INFO_MAX_AGE = 10         # 이보다 오래된 캐시는 버림(일). 호출 제한으로 못 받아도 그 전까지는 캐시 사용
+INFO_RL_STOP = 12         # 'Too Many Requests' 가 이만큼 나오면 이번 실행은 그만 받고 캐시 사용
+
+
 def fundamentals(tickers: list[str]) -> dict[str, dict]:
-    """하루 1회만 새로 받고 나머지는 캐시 (Yahoo 호출 제한 대응)."""
+    """종목별 받은 날짜를 기록해 오래된 것부터 최대 INFO_PER_RUN 개만 새로 받음 (하루 2회 실행 → 약 1~2일 주기).
+    Yahoo 호출 제한이 반복되면 중단하고 캐시를 씀. 941종목을 매번 다 받다가 46분 걸리던 문제 대응."""
+    import threading
     cache = read_json(FUND_CACHE, {}) or {}
     today = now_kst().strftime("%Y-%m-%d")
-    if cache.get("_date") == today and len(cache) > len(tickers) * 0.7:
-        log.info("미국 펀더멘털 캐시 사용 (%s)", today)
-        return cache
-    fresh = {"_date": today}
+    ts = cache.get("_ts") or {t: cache.get("_date") for t in cache if not t.startswith("_")}
+
+    def age(t):
+        try:
+            return (pd.Timestamp(today) - pd.Timestamp(ts[t])).days if t in cache and ts.get(t) else 999
+        except Exception:
+            return 999
+
+    due = sorted([t for t in tickers if age(t) >= 1], key=age, reverse=True)[:INFO_PER_RUN]
+    rl, lock = {"n": 0}, threading.Lock()
 
     def job(t):
-        time.sleep(0.15)
-        return t, safe(lambda: _info(t), None, f"info {t}")
+        if rl["n"] >= INFO_RL_STOP:
+            return t, None
+        time.sleep(0.25)
+        try:
+            return t, _info(t)
+        except Exception as e:  # noqa: BLE001
+            msg = str(e)
+            if "Too Many" in msg or "Rate limit" in msg:
+                with lock:
+                    rl["n"] += 1
+                    if rl["n"] == INFO_RL_STOP:
+                        log.warning("Yahoo 호출 제한 %d회 → 이번 실행은 펀더멘털 갱신 중단, 캐시 사용", INFO_RL_STOP)
+                time.sleep(3)
+            else:
+                log.warning("실패 info %s: %s", t, msg[:120])
+            return t, None
 
-    with ThreadPoolExecutor(6) as ex:
-        for t, d in ex.map(job, tickers):
+    got = 0
+    with ThreadPoolExecutor(4) as ex:
+        for t, d in ex.map(job, due):
             if d and any(v is not None for v in d.values()):
-                fresh[t] = d
-            elif t in cache:
-                fresh[t] = cache[t]
-    write_json(FUND_CACHE, fresh)
-    log.info("미국 펀더멘털 %d 종목", len(fresh) - 1)
-    return fresh
+                cache[t], ts[t] = d, today
+                got += 1
+    out = {"_date": today}
+    for t in tickers:
+        if t in cache and age(t) <= INFO_MAX_AGE:
+            out[t] = cache[t]
+    out["_ts"] = {t: ts[t] for t in out if not t.startswith("_") and ts.get(t)}
+    write_json(FUND_CACHE, out)
+    log.info("미국 펀더멘털: 갱신 %d / 대상 %d / 보유 %d (호출 제한 %d회)", got, len(due), len(out) - 2, rl["n"])
+    return out

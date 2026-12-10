@@ -502,7 +502,7 @@ def _krx_build_inner() -> dict:
         return {}
     path = os.path.join(C.STATE_DIR, "krx_flows.json")
     st = read_json(path, {}) or {}
-    days = st.get("days", {})          # {"YYYY-MM-DD": {코드: [외국인 순매수량, 기관 순매수량]}}  ({} = 휴장일)
+    days = st.get("days", {})          # {"YYYY-MM-DD": {코드: [외국인 순매수량, 기관 순매수량, 외국인 순매수대금, 기관 순매수대금]}}  ({} = 휴장일)
     try:
         from pykrx import stock as pk
     except Exception as e:  # noqa: BLE001
@@ -511,7 +511,10 @@ def _krx_build_inner() -> dict:
     now = now_kst()
     end = now.date() if now.hour >= 17 else now.date() - timedelta(days=1)   # 장 마감 집계 후(17시 이후)만 당일 포함
     want = [end - timedelta(days=i) for i in range(0, 90 if not days else 14)]
-    want = [d for d in want if d.weekday() < 5 and d.isoformat() not in days][:45]
+    # 대금(원) 칸이 없는 예전 기록(12/10 이전 형식)도 다시 받아 채움. 최근 날짜부터, 한 번에 45일까지
+    no_amt = sorted((k for k, v in days.items() if v and len(next(iter(v.values()))) < 4), reverse=True)
+    want = [d for d in want if d.weekday() < 5 and d.isoformat() not in days]
+    want = (want + [pd.Timestamp(k).date() for k in no_amt])[:45]
     fails = 0
     for d in sorted(want):
         ds = d.strftime("%Y%m%d")
@@ -522,8 +525,12 @@ def _krx_build_inner() -> dict:
                     df = pk.get_market_net_purchases_of_equities(ds, ds, mk, inv)
                     if df is None or df.empty:
                         continue
+                    amt = df["순매수거래대금"] if "순매수거래대금" in df else None
                     for code, v in df["순매수거래량"].items():
-                        rec.setdefault(str(code), [None, None])[j] = int(v)
+                        r = rec.setdefault(str(code), [None, None, None, None])
+                        r[j] = int(v)
+                        if amt is not None and amt.get(code) == amt.get(code):
+                            r[j + 2] = int(amt[code])
                     time.sleep(0.3)
             days[d.isoformat()] = rec
             fails = 0
@@ -550,8 +557,9 @@ def _krx_build_inner() -> dict:
     write_json(path, {"updated": now.isoformat(timespec="minutes"), "days": days, "ratio": ratio, "ratio_date": rdate})
     data: dict[str, list] = {}
     for k in sorted(days, reverse=True):
-        for code, (fo, ins) in days[k].items():
-            data.setdefault(code, []).append([k, fo, ins, ratio.get(code) if k == rdate else None])
+        for code, v in days[k].items():
+            fo, ins, fa, ia = (list(v) + [None] * 4)[:4]
+            data.setdefault(code, []).append([k, fo, ins, ratio.get(code) if k == rdate else None, fa, ia])
     n_days = sum(1 for v in days.values() if v)
     log.info("KRX 투자자별 수급(일괄): %d 거래일 · %d 종목 (최근 %s)", n_days, len(data), last_day)
     return data
@@ -562,18 +570,39 @@ def _krx_rows(code: str) -> list[dict]:
     recs = _krx_build().get(code) or []
     if not recs or (pd.Timestamp(now_kst().date()) - pd.Timestamp(recs[0][0])).days > 5:
         return []
-    return [{"date": pd.Timestamp(d), "foreign": fo, "inst": ins, "foreign_ratio": fr, "src": "krx"} for d, fo, ins, fr in recs]
+    return [{"date": pd.Timestamp(d), "foreign": fo, "inst": ins, "foreign_ratio": fr,
+             "foreign_amt": fa, "inst_amt": ia, "src": "krx"} for d, fo, ins, fr, fa, ia in recs]
+
+
+def _merge_toss_krx(toss: list[dict], krx: list[dict]) -> list[dict]:
+    """같은 날짜는 KRX 확정치(외국인·기관 순매수량)를 쓰고, KRX 에 아직 없는 날(토스 16시 잠정치)과
+    비어 있는 외국인 보유율은 토스로 채운다. 한쪽만 있으면 그쪽을 그대로 쓴다."""
+    if not toss or not krx:
+        return toss or krx
+    by = {r["date"]: dict(r) for r in toss}
+    for r in krx:
+        t = by.get(r["date"])
+        if t is None:
+            by[r["date"]] = dict(r)
+            continue
+        for k in ("foreign", "inst", "foreign_amt", "inst_amt"):
+            if r.get(k) is not None:
+                t[k] = r[k]
+        if t.get("foreign_ratio") is None:
+            t["foreign_ratio"] = r.get("foreign_ratio")
+        t["src"] = "krx+toss"
+    return [by[d] for d in sorted(by, reverse=True)]
 
 
 def flows_one(code: str) -> pd.DataFrame | None:
     """외국인·기관 순매매 이력: state/flows/{code}.json 에 누적 (최초 약 1년, 이후 최근 1~2페이지만 갱신).
-    순서: 토스(당일 16시 기준) → KRX 일괄(로그인) → KRX 종목별(일괄 실패 시) → 네이버 모바일(60일, 속도 제한) → 네이버 PC."""
+    순서: KRX 일괄(확정치) + 토스(당일 16시 잠정치·보유율 보충) → KRX 종목별(일괄 실패 시) → 네이버 모바일(60일, 속도 제한) → 네이버 PC."""
     import os
     from util import read_json, write_json
     path = os.path.join(C.STATE_DIR, "flows", f"{code}.json")
     cached = read_json(path, None)
     pages = C.KR_FLOW_PAGES if cached else C.KR_FLOW_HIST_PAGES
-    rows = _toss_rows(code) or _krx_rows(code)   # 1) 토스(집 PC) 2) KRX 일괄(하루·시장·투자자당 1회 호출, 로그인)
+    rows = _merge_toss_krx(_toss_rows(code), _krx_rows(code))   # 1) KRX 일괄 확정치 + 토스(집 PC) 보충
     if not rows and not KRXF["data"]:
         # 3) KRX 종목별(pykrx, 로그인) — 일괄 수집이 통째로 실패했을 때만 (종목마다 호출하므로 느림)
         rows = safe(lambda: _krx_flows(code, 60 if cached else 260), [], f"KRX 수급 {code}") or []

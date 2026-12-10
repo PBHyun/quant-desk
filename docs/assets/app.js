@@ -1,6 +1,6 @@
 /* Quant Desk front-end (vanilla JS) */
 const D = {};               // loaded data
-const UI = {mk: 'ALL', sig: 'ALL', sort: 'buy', q: '', min: 0, guru: 'buffett', cap: 'ALL'};
+const UI = {mk: 'ALL', sig: 'ALL', sort: 'buy', q: '', min: 0, guru: 'buffett', cap: 'ALL', fside: 'BUY', fper: '5', fonly: false};
 // 시가총액 구간: 미국 초대형 ≥2,000억$ · 대형 ≥100억$ · 중형 ≥20억$ · 소형 <20억$ / 국내 대형 ≥10조 · 중형 ≥1조 · 소형 <1조
 function capBucket(r) {
   const m = r.mcap; if (!m || !isFinite(m)) return '미확인';
@@ -36,7 +36,21 @@ async function load() {
   const rg = D.macro?.regime || {};
   $('#regimePills').innerHTML = ['KR', 'US'].filter(k => rg[k]).map(k =>
     `<span class="pill">${k === 'KR' ? '🇰🇷' : '🇺🇸'} <b class="${rg[k].cls}">${rg[k].score.toFixed(0)}</b> <span class="${rg[k].cls}">${rg[k].label.split(' ')[0]}</span></span>`).join(' ');
+  await applyUsQuotes();
   route();
+}
+/* 미국 시세 30분 갱신분(quotes 브랜치) → 미국 종목 가격·등락만 덮어씀. 전략 점수·진입가는 정기 실행 기준 그대로 */
+async function applyUsQuotes() {
+  const own = location.hostname.endsWith('.github.io') ? location.hostname.split('.')[0] : 'PBHyun';
+  const repo = location.hostname.endsWith('.github.io') ? (location.pathname.split('/')[1] || 'quant-desk') : 'quant-desk';
+  const Q = await fetch(`https://raw.githubusercontent.com/${own}/${repo}/quotes/quotes_us.json?t=${Math.floor(Date.now() / 60000)}`)
+    .then(r => r.ok ? r.json() : null).catch(() => null);
+  if (!Q?.q || !(Q.updated > (D.meta.updated_at || ''))) return;
+  const upd = r => { const x = r && r.market === 'US' && Q.q[r.code]; if (x && x[2] >= (r.asof || '')) { r.price = x[0]; if (isNum(x[1])) r.chg1d = x[1]; r.live = Q.updated; } };
+  for (const k of ['trend', 'value']) ((D.strat || {})[k] || []).forEach(upd);
+  (D.com?.rows || []).forEach(upd);
+  D.usq = Q;
+  $('#updated').insertAdjacentHTML('afterend', ` <span class="pill" title="미국 종목 가격·등락만 30분마다 갱신 (전략 점수·진입가는 정기 실행 기준)">🇺🇸 시세 ${Q.updated.slice(11)} ${esc(Q.session || '')}</span>`);
 }
 window.addEventListener('hashchange', route);
 $('#themeBtn').onclick = () => { document.body.classList.toggle('light'); try { localStorage.qdTheme = document.body.classList.contains('light') ? 'light' : 'dark'; } catch (e) {} };
@@ -45,7 +59,7 @@ try { if (localStorage.qdTheme === 'light') document.body.classList.add('light')
 function route() {
   const v = (location.hash || '#macro').slice(1);
   document.querySelectorAll('nav a').forEach(a => a.classList.toggle('on', a.getAttribute('href') === '#' + v));
-  const views = {macro: viewMacro, trend: () => viewStrat('trend'), value: () => viewStrat('value'), flow: () => viewStrat('flow'),
+  const views = {macro: viewMacro, trend: () => viewStrat('trend'), value: () => viewStrat('value'), flow: viewFlow,
     committee: viewCommittee, gurus: viewGurus, tracker: viewTracker, method: viewMethod};
   (views[v] || viewMacro)();
   window.scrollTo(0, 0);
@@ -159,19 +173,14 @@ const STRAT = {
   value: {title: '가치투자 · 저평가 + 질 + 기술적 확인', desc: '시장 내 저PER·저PBR·고ROE 백분위와 적정가(정당 PBR = ROE ÷ 자기자본비용 × BPS) 대비 상승여력. 120일선 하락추세는 가치함정 감점. 목표 = 적정가(최대 +60%).',
     cols: r => [f2(r.per, 1), f2(r.pbr, 2), f2(r.roe, 1) + '%', price(r.fair, r.market), `<span class="${cls(r.upside)}">${pct(r.upside, 0)}</span>`],
     heads: ['PER', 'PBR', 'ROE', '적정가', '여력']},
-  flow: {title: '수급단타 · 1~5일 스윙', desc: '국내 전용: 외국인·기관 동반 순매수 연속일·순매수 강도(5일 순매수대금÷20일 평균 거래대금)·외인보유율 변화·거래량·종가강도. 미국은 투자자별(외국인·기관) 데이터가 없고 거래량 대용치의 검증 성과가 음수라 운용하지 않습니다. 손절은 당일 저가 또는 1.2ATR.',
-    cols: r => r.market === 'KR' ? [`${r.streak_both ?? 0}일`, f2(r.intensity, 2), f2(r.vol_ratio, 1) + '배', (isNum(r.foreign_val5) ? `<span class="${cls(r.foreign_val5)}">${(r.foreign_val5 / 1e8).toFixed(0)}억</span>` : '-')]
-      : ['-', '-', f2(r.vol_ratio, 1) + '배', '-'],
-    heads: ['동반매수', '순매수강도', '거래량', '외인 5일']},
 };
 function viewStrat(k) {
   const S = STRAT[k], rows0 = (D.strat || {})[k] || [], rg = D.macro?.regime || {};
   const reg = ['KR', 'US'].filter(m => rg[m]).map(m => `<span class="pill">${m} 레짐 <b class="${rg[m].cls}">${rg[m].score.toFixed(0)}</b> → 권장 주식비중 <b class="num">${rg[m].exposure}%</b></span>`).join(' ');
-  if (k === 'flow' && UI.mk === 'US') UI.mk = 'KR';
-  const cutTxt = ['trend', 'flow'].includes(k) ? (k === 'flow' ? ['KR'] : ['KR', 'US']).map(m => { const c = D.strat?.cuts?.[`${k}_${m}`]; return `<span class="pill">${m} 매수 기준 <b class="num">${c ?? (k === 'trend' ? 70 : 65)}점</b>${c ? ' (검증 적용)' : ' (기본)'}</span>`; }).join(' ') : '';
+  const cutTxt = k === 'trend' ? ['KR', 'US'].map(m => { const c = D.strat?.cuts?.[`${k}_${m}`]; return `<span class="pill">${m} 매수 기준 <b class="num">${c ?? (k === 'trend' ? 70 : 65)}점</b>${c ? ' (검증 적용)' : ' (기본)'}</span>`; }).join(' ') : '';
   $('#app').innerHTML = `<h2>${S.title}</h2><div class="muted small" style="margin-bottom:8px">${S.desc} 필터: 20일 평균 거래대금 국내 30억·미국 $20M 미만 제외, 실적 발표 5일 전부터 매수→관심.</div><div style="margin-bottom:10px">${reg} ${cutTxt}</div>
     <div class="controls">
-      <div class="seg" id="mk">${(k === 'flow' ? ['KR'] : ['ALL', 'KR', 'US']).map(x => `<button data-v="${x}" class="${UI.mk === x ? 'on' : ''}">${{ALL: '전체', KR: '국내', US: '미국'}[x]}</button>`).join('')}</div>
+      <div class="seg" id="mk">${['ALL', 'KR', 'US'].map(x => `<button data-v="${x}" class="${UI.mk === x ? 'on' : ''}">${{ALL: '전체', KR: '국내', US: '미국'}[x]}</button>`).join('')}</div>
       <div class="seg" id="sg">${['ALL', '매수', '관심', '매도'].map(x => `<button data-v="${x}" class="${UI.sig === x ? 'on' : ''}">${x === 'ALL' ? '모든 신호' : x}</button>`).join('')}</div>
       <select id="srt"><option value="buy">매수점수순</option><option value="sell">매도점수순</option><option value="rr">손익비순</option><option value="rs">상대강도순</option><option value="chg1d">등락률순</option></select>
       <div class="seg" id="cap">${['ALL', '초대형', '대형', '중형', '소형'].map(x => `<button data-v="${x}" class="${UI.cap === x ? 'on' : ''}" title="${x === '초대형' ? '미국 2,000억$ 이상' : x === '대형' ? '미국 100억$·국내 10조 이상' : x === '중형' ? '미국 20억$·국내 1조 이상' : x === '소형' ? '미국 20억$·국내 1조 미만' : ''}">${x === 'ALL' ? '전체 시총' : x}</button>`).join('')}</div>
@@ -187,6 +196,62 @@ function viewStrat(k) {
   $('#q').oninput = e => { UI.q = e.target.value; re(); };
   $('#min').oninput = e => { UI.min = +e.target.value || 0; re(); };
   re();
+}
+/* ---------------- 수급현황 (국내) ---------------- */
+const eok = v => isNum(v) ? `<span class="${cls(v)}">${v > 0 ? '+' : ''}${Math.round(v / 1e8).toLocaleString('ko-KR')}억</span>` : '-';
+const runTxt = v => !isNum(v) || v === 0 ? '<span class="dim">-</span>' : `<span class="${cls(v)}">${v > 0 ? '+' : '−'}${Math.abs(v)}일</span>`;
+function flowSummary(r) {
+  if (!isNum(r.int5)) return '<span class="muted">-</span>';
+  return `<div class="small" style="line-height:1.9">
+    <div>5일 순매수 강도 <b class="num ${cls(r.int5)}">${sgn(r.int5, 2)}</b> <span class="dim">(외인 ${sgn(r.f_int5, 2)} · 기관 ${sgn(r.i_int5, 2)}) — 5일 순매수대금이 하루 평균 거래대금의 몇 배인지</span></div>
+    <div>20일 순매수 강도 <b class="num ${cls(r.int20)}">${sgn(r.int20, 2)}</b></div>
+    <div>외국인 5일 ${eok(r.f_val5)} · 20일 ${eok(r.f_val20)}</div><div>기관 5일 ${eok(r.i_val5)} · 20일 ${eok(r.i_val20)}</div>
+    <div>동반 연속 ${runTxt(r.both_run)} · 외인 연속 ${runTxt(r.f_run)} · 기관 연속 ${runTxt(r.i_run)} <span class="dim">(+ 순매수, − 순매도)</span></div>
+    <div>외인보유율 ${isNum(r.fr) ? r.fr.toFixed(2) + '%' : '-'} <span class="${cls(r.fr_chg20)}">${isNum(r.fr_chg20) ? '(20일 ' + sgn(r.fr_chg20, 2) + '%p)' : ''}</span></div>
+    <div class="dim">수급 기준일 ${esc(r.flow_asof || '-')} · 강도 순위 상위 ${Math.max(1, Math.round(100 - (r.buy || 0)))}%</div></div>`;
+}
+function viewFlow() {
+  const rows0 = ((D.strat || {}).flow || []).filter(r => r.market === 'KR');
+  const asof = rows0.map(r => r.flow_asof).filter(Boolean).sort().pop() || '-';
+  $('#app').innerHTML = `<h2>수급현황 · 국내</h2><div class="muted small" style="margin-bottom:8px">외국인·기관의 순매수/순매도가 거래 규모에 비해 얼마나 강한지 보여줍니다.
+    <b>강도</b> = 기간 순매수대금 ÷ 20일 평균 하루 거래대금 (예: +0.50 = 5일 동안 하루 거래대금의 절반만큼 순매수). 강도 상·하위 25종목 중 ±0.05 이상을 '관심'으로 표시합니다.
+    매수·매도 신호가 아니라 관찰용입니다 — 순매도가 강해도 그 자체로 매도 근거로 쓰지 않고, 추세·가치 신호와 함께 보세요. 수급 기준일 ${esc(asof)}.</div>
+    <div class="controls">
+      <div class="seg" id="fside">${[['BUY', '순매수 강도 상위'], ['SELL', '순매도 강도 상위'], ['ALL', '전체 (강도 절댓값)']].map(([v, t]) => `<button data-v="${v}" class="${UI.fside === v ? 'on' : ''}">${t}</button>`).join('')}</div>
+      <div class="seg" id="fper">${[['5', '5일'], ['20', '20일']].map(([v, t]) => `<button data-v="${v}" class="${UI.fper === v ? 'on' : ''}">${t}</button>`).join('')}</div>
+      <div class="seg" id="cap">${['ALL', '대형', '중형', '소형'].map(x => `<button data-v="${x}" class="${UI.cap === x ? 'on' : ''}" title="${x === '대형' ? '10조 이상' : x === '중형' ? '1조 이상' : x === '소형' ? '1조 미만' : ''}">${x === 'ALL' ? '전체 시총' : x}</button>`).join('')}</div>
+      <label class="small"><input type="checkbox" id="fonly" ${UI.fonly ? 'checked' : ''}> 관심 종목만</label>
+      <input id="q" placeholder="종목명/코드 검색" value="${esc(UI.q)}" style="width:150px">
+    </div><div id="tbl"></div>`;
+  const re = () => renderFlow(rows0);
+  for (const id of ['fside', 'fper', 'cap']) $('#' + id).onclick = e => { if (e.target.dataset.v) { UI[id] = e.target.dataset.v; viewFlow(); } };
+  $('#fonly').onchange = e => { UI.fonly = e.target.checked; re(); };
+  $('#q').oninput = e => { UI.q = e.target.value; re(); };
+  re();
+}
+function renderFlow(rows0) {
+  const q = UI.q.trim().toLowerCase(), P = UI.fper, ik = P === '5' ? 'int5' : 'int20', fk = P === '5' ? 'f_val5' : 'f_val20', nk = P === '5' ? 'i_val5' : 'i_val20';
+  const want = UI.fside === 'BUY' ? '순매수 관심' : UI.fside === 'SELL' ? '순매도 관심' : null;
+  let rows = rows0.filter(r => isNum(r[ik]) && (UI.cap === 'ALL' || capBucket(r) === UI.cap) && (!q || r.name.toLowerCase().includes(q) || r.code.includes(q))
+    && (!UI.fonly || (want ? r.signal === want : r.signal !== '중립'))
+    && (UI.fside !== 'BUY' || r[ik] > 0) && (UI.fside !== 'SELL' || r[ik] < 0));
+  rows.sort(UI.fside === 'BUY' ? (a, b) => b[ik] - a[ik] : UI.fside === 'SELL' ? (a, b) => a[ik] - b[ik] : (a, b) => Math.abs(b[ik]) - Math.abs(a[ik]));
+  rows = rows.slice(0, 150);
+  if (!rows.length) return $('#tbl').innerHTML = '<div class="empty">조건에 맞는 종목이 없습니다. (KRX 수급 수집 전이면 비어 있을 수 있습니다)</div>';
+  const tagCls = s => s === '순매수 관심' ? 'up" style="color:var(--up);border-color:var(--up)' : s === '순매도 관심' ? 'down" style="color:var(--down);border-color:var(--down)' : 'dim';
+  $('#tbl').innerHTML = `<div class="tablewrap"><table><thead><tr><th class="l">종목</th><th>현재가</th><th class="l">상태</th><th>${P}일 강도</th>
+    <th>외국인 ${P}일</th><th>기관 ${P}일</th><th class="hm">동반 연속</th><th class="hm">외인 연속</th><th class="hm">기관 연속</th><th class="hm">외인보유율</th><th class="hm">5일 등락</th><th class="l hm">메모</th></tr></thead><tbody>
+    ${rows.map(r => `<tr onclick="detail('flow','KR','${r.code}')">
+      <td class="l name"><b>${esc(r.name)}</b><small>${r.code} · ${r.exchange || r.market}${r.sector ? ' · ' + esc(r.sector) : ''}${r.mcap ? ` · ${capBucket(r)} ${capTxt(r)}` : ''}</small></td>
+      <td class="num">${price(r.price, 'KR')}<br><span class="small ${cls(r.chg1d)}">${pct(r.chg1d)}</span></td>
+      <td class="l"><span class="tag ${tagCls(r.signal)}">${esc(r.signal)}</span></td>
+      <td class="num"><b class="${cls(r[ik])}">${sgn(r[ik], 2)}</b><br>${bar(Math.min(100, Math.abs(r[ik]) * 100), r[ik] >= 0 ? 'var(--up)' : 'var(--down)')}</td>
+      <td class="num">${eok(r[fk])}</td><td class="num">${eok(r[nk])}</td>
+      <td class="num hm">${runTxt(r.both_run)}</td><td class="num hm">${runTxt(r.f_run)}</td><td class="num hm">${runTxt(r.i_run)}</td>
+      <td class="num hm">${isNum(r.fr) ? r.fr.toFixed(1) + '%' : '-'}<br><span class="small ${cls(r.fr_chg20)}">${isNum(r.fr_chg20) ? sgn(r.fr_chg20, 2) + '%p' : ''}</span></td>
+      <td class="num hm ${cls(r.chg5)}">${pct(r.chg5)}</td>
+      <td class="l hm">${(r.tags || []).map(t => `<span class="tag">${esc(t)}</span>`).join('')}${r.earnings ? `<span class="tag">실적 ${esc(r.earnings.slice(5))}</span>` : ''}</td></tr>`).join('')}</tbody></table></div>
+    <div class="small dim" style="margin-top:6px">${rows.length}종목 · 연속일 +는 순매수, −는 순매도 · 행을 누르면 차트와 최근 15일 수급</div>`;
 }
 function renderTable(k, rows0) {
   const S = STRAT[k], q = UI.q.trim().toLowerCase();
@@ -225,7 +290,7 @@ async function detail(k, mk, code, planOverride) {
   const others = ['trend', 'value', 'flow'].map(s => [s, findRow(s, mk, code)]).filter(x => x[1]);
   const cap0 = mk === 'US' ? 100000 : 100000000;
   openModal(`<h3 style="font-size:18px">${esc(r.name || code)} <span class="muted small">${code} · ${mk}${r.sector ? ' · ' + esc(r.sector) : ''}</span> <button class="icon-btn" style="font-size:12px" onclick="printReport('${mk}','${code}')">🖨 PDF 리포트</button>${posInputs(mk)}</h3>
-    <div class="small muted">${others.map(([s, o]) => `<span class="tag">${{trend: '추세', value: '가치', flow: '수급'}[s]} 매수 ${o.buy.toFixed(0)} / 매도 ${o.sell.toFixed(0)} <span class="s-${o.signal}" style="padding:0 4px;border-radius:4px">${o.signal}</span></span>`).join('')}</div>
+    <div class="small muted">${others.map(([s, o]) => s === 'flow' ? `<span class="tag">수급 ${esc(o.signal)} · 5일 강도 ${sgn(o.int5, 2)} · 외인 ${eok(o.f_val5)} · 기관 ${eok(o.i_val5)}</span>` : `<span class="tag">${{trend: '추세', value: '가치'}[s]} 매수 ${o.buy.toFixed(0)} / 매도 ${o.sell.toFixed(0)} <span class="s-${o.signal}" style="padding:0 4px;border-radius:4px">${o.signal}</span></span>`).join('')}</div>
     ${r.entry ? `<div class="plan"><div><small>진입가 · ${esc(r.entry_type)}</small><b>${price(r.entry, mk)}</b></div>
       <div><small>손절가</small><b class="down">${price(r.stop, mk)}</b> <span class="small dim">${pct(-r.risk_pct)}</span></div>
       <div><small>목표가</small><b class="up">${price(r.target, mk)}</b> <span class="small dim">${pct(r.reward_pct)}</span></div>
@@ -234,7 +299,7 @@ async function detail(k, mk, code, planOverride) {
     <div class="legend"><span><i style="background:#f5b021"></i>MA5</span><span><i style="background:#ff7ab6"></i>MA10</span><span><i style="background:#20d3c2"></i>MA20</span><span><i style="background:#7c9cff"></i>MA60</span><span><i style="background:#a78bfa"></i>MA120</span><span><i style="background:#8b94a7"></i>매물대(POC)</span></div>
     <div id="dc" class="chart"></div>
     <div class="grid g2" style="margin-top:12px">
-      <div class="card"><h3>점수 근거</h3>${r.buy_break ? `<div class="small muted">매수 ${r.buy?.toFixed(0)}</div>${brk(r.buy_break, 'var(--up)')}<div class="small muted" style="margin-top:8px">매도 ${r.sell?.toFixed(0)}</div>${brk(r.sell_break, 'var(--down)')}` : (r.checks ? r.checks.map(c => `<div class="${c.ok ? 'ok' : c.ok === false ? 'no' : 'dim'}">${c.ok ? '✓' : c.ok === false ? '✗' : '–'} ${esc(c.label)}</div>`).join('') : '<span class="muted">-</span>')}</div>
+      <div class="card"><h3>${k === 'flow' ? '수급 요약' : '점수 근거'}</h3>${k === 'flow' ? flowSummary(r) : r.buy_break ? `<div class="small muted">매수 ${r.buy?.toFixed(0)}</div>${brk(r.buy_break, 'var(--up)')}<div class="small muted" style="margin-top:8px">매도 ${r.sell?.toFixed(0)}</div>${brk(r.sell_break, 'var(--down)')}` : (r.checks ? r.checks.map(c => `<div class="${c.ok ? 'ok' : c.ok === false ? 'no' : 'dim'}">${c.ok ? '✓' : c.ok === false ? '✗' : '–'} ${esc(c.label)}</div>`).join('') : '<span class="muted">-</span>')}</div>
       <div class="card"><h3>포지션 계산 (고정 리스크)</h3>
         <div class="controls"><label class="small">투자원금 <input id="cap" type="number" value="${cap0}" style="width:140px"></label>
         <label class="small">1회 리스크 % <input id="rk" type="number" value="1" step="0.25" style="width:70px"></label></div>
@@ -271,7 +336,7 @@ async function detail(k, mk, code, planOverride) {
     if (r.target) cs.createPriceLine({price: r.target, color: up, lineWidth: 1, lineStyle: L.Dashed, title: '목표'});
     if (j.poc) cs.createPriceLine({price: j.poc, color: '#8b94a7', lineWidth: 1, lineStyle: L.Dotted, title: 'POC'});
     ch.timeScale().fitContent();
-    if (j.flows) $('#flowtbl').innerHTML = `<h3>최근 수급 (주)</h3><div class="tablewrap" style="max-height:220px;overflow:auto"><table><thead><tr><th class="l">날짜</th><th>외국인</th><th>기관</th><th>외인보유율</th></tr></thead><tbody>
+    if (j.flows) $('#flowtbl').innerHTML = `<h3>최근 수급 (주, 순매수량)</h3><div class="tablewrap" style="max-height:220px;overflow:auto"><table><thead><tr><th class="l">날짜</th><th>외국인</th><th>기관</th><th>외인보유율</th></tr></thead><tbody>
       ${j.flows.slice(-15).reverse().map(f => `<tr><td class="l">${f[0]}</td><td class="num ${cls(f[1])}">${isNum(f[1]) ? Math.round(f[1]).toLocaleString() : '-'}</td><td class="num ${cls(f[2])}">${isNum(f[2]) ? Math.round(f[2]).toLocaleString() : '-'}</td><td class="num">${isNum(f[3]) ? f[3].toFixed(2) + '%' : '-'}</td></tr>`).join('')}</tbody></table></div>`;
   });
 }
@@ -342,7 +407,7 @@ function bogleBlock(G) {
 /* ---------------- 신호 성과 ---------------- */
 function viewTracker() {
   const T = D.track || {summary: {}, recent: []};
-  const nm = {trend: '추세추종', value: '가치투자', flow: '수급단타', oneil: '오닐 CAN SLIM'};
+  const nm = {trend: '추세추종', value: '가치투자', flow: '수급단타(종료)', oneil: '오닐 CAN SLIM'};
   const sm = Object.entries(T.summary);
   $('#app').innerHTML = `<h2 style="display:none"></h2><div class="muted small" style="margin-bottom:10px">'매수' 신호가 나온 날 기록 → 이후 일봉으로 목표/손절/만기 판정. 같은 날 목표·손절이 모두 닿으면 손절로 보수 처리. 수수료·세금·슬리피지 미반영.</div>
     <div class="grid g3">${sm.length ? sm.map(([k, s]) => `<div class="card"><h3>${nm[k] || k}</h3><div class="plan"><div><small>신호</small><b>${s.signals}</b></div><div><small>종료</small><b>${s.closed}</b></div><div><small>진행</small><b>${s.open}</b></div>
@@ -364,14 +429,14 @@ function viewMethod() {
     <li>구성요소별 신호 −1~+1 × 가중치 → 가중평균 → 50+50×평균</li><li>미국: S&P·나스닥 200일선 추세, VIX, 하이일드 스프레드(수준+1M 변화), 10Y-3M, 순유동성 3M, 실질금리, 달러, 시장폭</li>
     <li>한국: 코스피·코스닥 추세, 원/달러 1M, 반도체지수, 시장폭, 외국인 20일 순매수(유니버스 합), 미국 레짐, VIX</li>
     <li>권장 주식비중 = 20% + 0.8 × 점수 (방어 20% ~ 공격 100%)</li></ul></div>
-  <div class="card"><h3>공통 매매 계획</h3><ul class="clean small"><li>손절폭은 전략별 최소~최대 범위로 제한 (추세 2~12%, 가치 6~15%, 수급 2~5%, 오닐 7~8%)</li>
+  <div class="card"><h3>공통 매매 계획</h3><ul class="clean small"><li>손절폭은 전략별 최소~최대 범위로 제한 (추세 2~12%, 가치 6~15%, 오닐 7~8%)</li>
     <li>국내 가격은 호가단위로 반올림 (진입 반올림, 손절 내림, 목표 올림)</li><li>손익비 = (목표−진입) ÷ (진입−손절)</li>
     <li>포지션 = 원금 × 리스크% ÷ (진입−손절) — 손절 시 손실이 원금의 리스크%로 고정</li><li>신호: 매수점수와 매도점수를 함께 보고 '매수/관심/매도/중립' 분류</li></ul></div>
-  <div class="card"><h3>데이터 출처</h3><ul class="clean small"><li>국내 시세·시총·PER·ROE·외국인/기관 순매매: 네이버 금융 (실패 시 일봉은 Yahoo)</li><li>미국 시세·펀더멘털·지수·환율·원자재: Yahoo Finance (yfinance)</li>
+  <div class="card"><h3>데이터 출처</h3><ul class="clean small"><li>국내 시세·시총: KRX·네이버 금융 (실패 시 일봉은 Yahoo) · 외국인/기관 순매수량·순매수대금·보유율: KRX(로그인) → 네이버</li><li>미국 시세·펀더멘털·지수·환율·원자재: Yahoo Finance (yfinance)</li>
     <li>금리·유동성·경제지표: FRED · 국고채: 한국은행 ECOS(키 설정 시)</li><li>심리: CNN 공포탐욕, alternative.me · 13F: SEC EDGAR, 티커 변환 OpenFIGI</li>
     <li>국내 PBR = PER × ROE 로 추정 (BPS 직접값 아님)</li></ul></div>
-  <div class="card"><h3>한계와 주의</h3><ul class="clean small"><li>장중 실시간이 아니라 하루 2회 스냅샷입니다</li><li>야후·네이버 비공식 경로는 구조 변경 시 깨질 수 있습니다 (아래 수집 경고 확인)</li>
-    <li>미국 '수급'은 투자자별 데이터가 아닌 거래량 프록시입니다</li><li>규칙 기반 점수이며 백테스트로 검증된 수익을 보장하지 않습니다</li></ul></div></div>
+  <div class="card"><h3>한계와 주의</h3><ul class="clean small"><li>전략 계산은 하루 2회 스냅샷입니다 (미국 종목 가격·등락만 미국 장중 30분마다 갱신)</li><li>야후·네이버 비공식 경로는 구조 변경 시 깨질 수 있습니다 (아래 수집 경고 확인)</li>
+    <li>수급현황은 매수·매도 신호가 아니라 외국인·기관 순매수/순매도 강도를 보여주는 참고 지표입니다</li><li>규칙 기반 점수이며 백테스트로 검증된 수익을 보장하지 않습니다</li></ul></div></div>
   <div class="section"><h2>수집 경고</h2><span class="small muted">${D.meta?.n_warnings || 0}건</span></div>
   <div class="card small">${w.length ? w.map(x => `<div class="muted">· ${esc(x)}</div>`).join('') : '<span class="muted">경고 없음</span>'}</div>
   <div class="small dim" style="margin-top:8px">분석 종목: KR ${D.meta?.counts?.KR ?? '-'} · US ${D.meta?.counts?.US ?? '-'} · 시작 ${D.meta?.started_at} → 완료 ${D.meta?.updated_at}</div>`;
@@ -663,7 +728,7 @@ async function printReport(mk, code) {
   const [cj, com] = await Promise.all([fetch(`data/charts/${mk}_${code}.json`).then(r => r.ok ? r.json() : null).catch(() => null),
     fetch(`data/committee/${mk}_${code}.json`).then(r => r.ok ? r.json() : null).catch(() => null)]);
   const cr = D.com?.rows.find(x => x.market === mk && x.code === code);
-  const plans = ['trend', 'value', 'flow'].map(k => [k, findRow(k, mk, code)]).filter(x => x[1]);
+  const plans = ['trend', 'value'].map(k => [k, findRow(k, mk, code)]).filter(x => x[1] && x[1].entry);
   const name = cr?.name || plans[0]?.[1]?.name || code, px = cr?.price ?? plans[0]?.[1]?.price;
   const rg = D.macro?.regime?.[mk];
   // 차트 이미지 (밝은 테마로 별도 렌더)
@@ -696,7 +761,7 @@ async function printReport(mk, code) {
   const agentRows = AG.filter(a => A[a]).map(a => `<tr><td><b>${D.com.agents[a].name}</b></td>
     <td class="c ${A[a].label === '사자' ? 'pos' : A[a].label === '팔자' ? 'neg' : ''}">${sigTxt[A[a].label] || A[a].label}<br><span class="s">${A[a].confidence || ''}</span></td>
     <td>${(A[a].reasons || []).map(esc).join('<br>')}${A[a].flips?.length ? `<div class="flip">판단이 바뀌는 조건: ${A[a].flips.map(esc).join(' / ')}</div>` : ''}</td></tr>`).join('');
-  const planRows = plans.map(([k, r]) => `<tr><td>${{trend: '추세추종', value: '가치', flow: '수급(단기)'}[k]}</td><td class="c">${r.signal}</td><td class="r">${price(r.entry, mk)}<br><span class="s">${esc(r.entry_type || '')}</span></td>
+  const planRows = plans.map(([k, r]) => `<tr><td>${{trend: '추세추종', value: '가치'}[k]}</td><td class="c">${r.signal}</td><td class="r">${price(r.entry, mk)}<br><span class="s">${esc(r.entry_type || '')}</span></td>
     <td class="r neg">${price(r.stop, mk)}<br><span class="s">${pc(-r.risk_pct)}</span></td><td class="r pos">${price(r.target, mk)}<br><span class="s">${pc(r.reward_pct)}</span></td><td class="r">${f2(r.rr, 2)}</td><td class="c">${esc(r.horizon || '')}</td></tr>`).join('');
   const per = (com?.periods || []).slice(0, 3);
   const fp = (v, p) => v == null ? '-' : p ? (v * 100).toFixed(1) + '%' : (Math.abs(v) >= 1000 ? Math.round(v).toLocaleString() : v.toFixed(2));
@@ -745,13 +810,13 @@ async function printReport(mk, code) {
 let SG_SEL = null;
 function sgBlock() {
   const G = D.sg;
-  if (!G || !Object.keys(G.results || {}).length) return `<div class="section"><h2>신호 검증 · 추세추종·수급단타</h2></div><div class="empty">매주 첫 실행에서 생성됩니다.</div>`;
+  if (!G || !Object.keys(G.results || {}).length) return `<div class="section"><h2>신호 검증 · 추세추종</h2></div><div class="empty">매주 첫 실행에서 생성됩니다.</div>`;
   const keys = Object.keys(G.results), k = SG_SEL && G.results[SG_SEL] ? SG_SEL : keys[0], R = G.results[k];
-  const nm = x => ({trend: '추세추종', flow: '수급단타'})[x.split('_')[0]] + ' · ' + (x.endsWith('KR') ? '국내' : '미국');
+  const nm = x => ({trend: '추세추종', flow: '수급단타(종료)'})[x.split('_')[0]] + ' · ' + (x.endsWith('KR') ? '국내' : '미국');
   const cell = s => s?.n ? `<td class="num">${s.n}</td><td class="num">${(s.win * 100).toFixed(0)}%</td><td class="num ${cls(s.avg_ret)}">${pct(s.avg_ret, 2)}</td><td class="num ${cls(s.avg_r)}">${f2(s.avg_r, 2)}</td>` : '<td class="num" colspan="4">-</td>';
   const tabs = keys.map(x => { const r = G.results[x]; return `<button data-v="${x}" class="${x === k ? 'on' : ''}">${nm(x)}${r.apply ? ' ✓' : ''}</button>`; }).join('');
-  if (!R.sweep) return `<div class="section"><h2>신호 검증 · 추세추종·수급단타</h2></div><div class="seg" id="sgt">${tabs}</div><div class="note">${nm(k)}: ${esc(R.note || '')} (후보 ${R.n_candidates}, 완료 거래 ${R.n_trades})</div>`;
-  return `<div class="section"><h2>신호 검증 · 추세추종·수급단타</h2><span class="small muted">과거 일봉에 같은 점수식을 날짜별로 재계산 · 다음 봉 시가 체결 · 왕복비용 ${pct(R.cost, 2).replace('+', '')} 차감 · 생성 ${G.generated}</span></div>
+  if (!R.sweep) return `<div class="section"><h2>신호 검증 · 추세추종</h2></div><div class="seg" id="sgt">${tabs}</div><div class="note">${nm(k)}: ${esc(R.note || '')} (후보 ${R.n_candidates}, 완료 거래 ${R.n_trades})</div>`;
+  return `<div class="section"><h2>신호 검증 · 추세추종</h2><span class="small muted">과거 일봉에 같은 점수식을 날짜별로 재계산 · 다음 봉 시가 체결 · 왕복비용 ${pct(R.cost, 2).replace('+', '')} 차감 · 생성 ${G.generated}</span></div>
     <div class="seg" id="sgt" style="margin-bottom:10px">${tabs}</div>
     <div class="grid g3"><div class="card"><h3>적용 중인 매수 기준</h3><div class="kpi">${R.live_cut}점</div>
       <div class="small muted">${R.apply ? `검증 통과 → 기본 ${R.default_cut}점 대신 자동 적용` : `검증 미통과 → 기본 ${R.default_cut}점 유지`}</div></div>
@@ -794,7 +859,7 @@ const fd = d => d ? d.slice(5).replace('-', '.') : '';
 function qdSignals() {   // Quant Desk 신호 종목 (시장|코드 → [전략·신호])
   const out = {};
   for (const [k, nm] of [['trend', '추세'], ['value', '가치'], ['flow', '수급']])
-    for (const r of ((D.strat || {})[k] || [])) if (['매수', '관심'].includes(r.signal)) (out[r.market + '|' + r.code] ||= []).push(`${nm} ${r.signal}`);
+    for (const r of ((D.strat || {})[k] || [])) if (['매수', '관심', '순매수 관심'].includes(r.signal)) (out[r.market + '|' + r.code] ||= []).push(`${nm} ${r.signal}`);
   return out;
 }
 function mmTone(t) { const x = TONE[t] || TONE.flat; return `<span class="tag" style="color:${x[1]};border-color:${x[1]}">${x[0]}</span>`; }
@@ -837,7 +902,7 @@ async function renderMM() {
   // 일정
   const C = M.calendar || {}; const ev = (C.events || []).map((e, i) => ({...e, i}));
   const mine = [];
-  for (const k of ['trend', 'value', 'flow']) for (const r of ((D.strat || {})[k] || [])) if (r.earnings && ['매수', '관심'].includes(r.signal)) mine.push(r);
+  for (const k of ['trend', 'value', 'flow']) for (const r of ((D.strat || {})[k] || [])) if (r.earnings && ['매수', '관심', '순매수 관심'].includes(r.signal)) mine.push(r);
   const seen = new Set();
   for (const r of mine) { const key = r.market + '|' + r.code; if (seen.has(key)) continue; seen.add(key);
     if (!ev.some(e => (e.symbol === r.code || e.code === r.code) && e.date === r.earnings) && r.earnings >= (C.start || '') && r.earnings <= (C.end || '9'))

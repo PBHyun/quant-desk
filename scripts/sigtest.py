@@ -1,4 +1,4 @@
-"""신호 검증 엔진: 추세추종·수급단타 점수를 과거 일봉에 날짜별로 재계산해 '점수가 실제로 돈이 되는가'를 측정.
+"""신호 검증 엔진: 추세추종 점수를 과거 일봉에 날짜별로 재계산해 '점수가 실제로 돈이 되는가'를 측정.
 - 실시간과 같은 코드(trend.frame / flow.frame_*)로 계산 → 검증 결과와 실제 신호가 어긋나지 않음
 - 체결: 신호 봉의 다음 봉 시가 (tracker._eval), 왕복 비용 차감
 - 같은 종목은 앞선 거래가 끝나기 전 새 신호를 받지 않음 (실제 매매와 동일)
@@ -57,7 +57,7 @@ def _candidates(strategy: str, market: str, dfs: dict, flows: dict | None, rs: p
                 continue
             fr = flow.frame_kr(df, fl)
         else:
-            fr = flow.frame_us(df, rss)
+            return []   # 미국 수급 대용치는 폐지
         B = fr.attrs["B"]
         fr = fr.iloc[WARMUP:]
         mask = fr["candidate"] & (fr["sell"] < SELL_MAX[strategy])
@@ -256,7 +256,7 @@ def run(kr_px: dict, us_px: dict, kr_flows: dict, bench: dict | None = None) -> 
         dfs = {c: enrich(d) for c, d in px.items() if d is not None and len(d) > WARMUP + 60}
         if len(dfs) < 20:
             continue
-        for strat in (("trend", "flow") if mk == "KR" else ("trend",)):   # 미국 수급단타는 운용하지 않음
+        for strat in ("trend",):   # 수급은 '현황'으로 바뀌어 매수 신호 검증 대상이 아님
             r = run_strategy(strat, mk, dfs, kr_flows if mk == "KR" else None, (bench or {}).get(mk))
             if r:
                 out["results"][f"{strat}_{mk}"] = r
