@@ -6,7 +6,7 @@
 
 ```
 quant-desk/
-├─ .github/workflows/update.yml   ← 하루 2회 자동 실행 (07:20 / 18:20 KST, 평일)
+├─ .github/workflows/main.yml   ← 하루 2회 자동 실행 (07:20 / 18:20 KST, 평일)
 ├─ scripts/
 │  ├─ build.py                    ← 전체 실행 진입점
 │  ├─ config.py                   ← 유니버스 크기·지표 목록·전략 파라미터
