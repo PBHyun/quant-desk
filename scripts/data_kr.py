@@ -1,7 +1,9 @@
 """국내 데이터: 네이버 금융 (시총순위·PER·ROE·외국인비율 / 일봉 / 외국인·기관 순매매).
 대체 경로: 공공데이터포털 금융위원회_주식시세정보(DATA_GO_KR_KEY, 전 영업일 종가) → Yahoo(.KS/.KQ).
-수급: 집 PC 토스 수집기가 올린 state/toss_flows.json 을 최우선 사용."""
+수급: 집 PC 토스 수집기가 올린 state/toss_flows.json 을 최우선 사용. 그 다음 KRX(pykrx, 로그인 필요) → 네이버 모바일 → 네이버 PC."""
+import os
 import re
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 
@@ -173,7 +175,9 @@ def _mobile_market_value(market: str, top: int) -> list[dict]:
 
 
 def _krx_market_cap(market: str) -> list[dict]:
-    """KRX 정보데이터시스템 (로그인 요구로 막힐 수 있음 — 확실하지 않음)."""
+    """KRX 정보데이터시스템 (로그인 필요: KRX_ID/KRX_PW 환경변수. 없으면 호출하지 않고 [] 반환)."""
+    if not (os.environ.get("KRX_ID") and os.environ.get("KRX_PW")):
+        return []
     from util import now_kst
     s = session()
     s.headers.update({"Referer": "http://data.krx.co.kr/contents/MDC/MDI/mdiLoader/index.cmd"})
@@ -289,24 +293,100 @@ def _flows_page(code: str, page: int) -> list[dict]:
     return out
 
 
-def _flows_mobile(code: str, size: int = 60) -> list[dict]:
-    """네이버 모바일 투자자별 매매동향 (PC 페이지 차단 시 대체, 필드명 방어적으로 읽음)."""
-    j = session().get(f"https://m.stock.naver.com/api/stock/{code}/trend", params={"pageSize": size},
-                      headers={"Referer": "https://m.stock.naver.com/"}, timeout=20).json()
-    items = j if isinstance(j, list) else (j.get("result") or j.get("trends") or [])
+# 네이버 모바일 API 속도 제한: 병렬 과다 호출 시 차단됨 → 전역 락으로 최소 간격 강제
+_MOBILE_LOCK = threading.Lock()
+_MOBILE_LAST = {"t": 0.0}
+_MOBILE_MIN_INTERVAL = 0.35
+_KRX_WARNED = {"no_creds": False, "empty": False}
+
+
+def _krx_flows(code: str, days: int = 60) -> list[dict]:
+    """KRX(pykrx) 투자자별 순매매량: 로그인(KRX_ID/KRX_PW) 없으면 [] 반환.
+    get_market_trading_volume_by_date 일반 모드 컬럼: [기관합계, 기타법인, 개인, 외국인합계, 전체].
+    flow.py는 foreign/inst 수량만 쓰고 foreign_ratio가 없어도 NaN→0으로 처리됨."""
+    if not (os.environ.get("KRX_ID") and os.environ.get("KRX_PW")):
+        if not _KRX_WARNED["no_creds"]:
+            _KRX_WARNED["no_creds"] = True
+            log.warning("KRX 수급 건너뜀: KRX_ID/KRX_PW 없음 (data.krx.co.kr 계정 → GitHub Secrets 등록)")
+        return []
+    try:
+        from pykrx import stock as _krx_stock
+    except Exception as e:
+        log.warning("KRX 수급 실패 %s: pykrx import 불가: %s", code, e)
+        return []
+    from datetime import timedelta
+    from util import now_kst
+    end = now_kst().date()
+    start = end - timedelta(days=days)
+    try:
+        df = _krx_stock.get_market_trading_volume_by_date(
+            start.strftime("%Y%m%d"), end.strftime("%Y%m%d"), code)
+    except Exception as e:
+        log.warning("KRX 수급 실패 %s: %s", code, e)
+        return []
+    if df is None or df.empty:
+        if not _KRX_WARNED["empty"]:
+            _KRX_WARNED["empty"] = True
+            log.warning("KRX 수급 빈 결과 %s (로그인/차단 확인 필요)", code)
+        return []
+    inst_col = next((c for c in ("기관합계", "기관") if c in df.columns), None)
+    foreign_col = next((c for c in ("외국인합계", "외국인") if c in df.columns), None)
+    if inst_col is None or foreign_col is None:
+        log.warning("KRX 수급 %s: 컬럼 없음 %s (pykrx 형식 변경?)", code, list(df.columns))
+        return []
     out = []
-    for it in items:
-        d = str(it.get("bizdate") or it.get("localTradedAt") or "")[:10].replace("-", "")
-        if len(d) != 8:
+    for idx, row in df.iterrows():
+        try:
+            d = pd.to_datetime(idx)
+        except Exception:
             continue
-        out.append({"date": pd.to_datetime(d, format="%Y%m%d"), "close": num(it.get("closePrice")),
-                    "volume": num(it.get("accumulatedTradingVolume")), "inst": num(it.get("organPureBuyQuant")),
-                    "foreign": num(it.get("foreignerPureBuyQuant")), "foreign_hold": None,
-                    "foreign_ratio": num(it.get("foreignerHoldRatio"))})
+        out.append({"date": d, "close": None, "volume": None,
+                    "inst": num(row[inst_col]) if inst_col else None,
+                    "foreign": num(row[foreign_col]) if foreign_col else None,
+                    "foreign_hold": None, "foreign_ratio": None, "src": "krx"})
     return out
 
 
-FLOW_MODE = {"mode": None}
+def _flows_mobile(code: str, size: int = 60) -> list[dict]:
+    """네이버 모바일 투자자별 매매동향 (필드명 방어적으로 읽음).
+    전역 락으로 호출 간격 0.35초 이상 강제, 실패 시 최대 3회 재시도.
+    pageSize는 60을 넘기면 서버가 빈 응답/타임아웃을 돌려주므로 60으로 상한을 둠 (2026-12-10 실측: 60 OK, 100/240 실패)."""
+    size = min(int(size), 60)
+    last_err = None
+    for attempt in range(3):
+        try:
+            with _MOBILE_LOCK:
+                now = time.monotonic()
+                wait = _MOBILE_MIN_INTERVAL - (now - _MOBILE_LAST["t"])
+                if wait > 0:
+                    time.sleep(wait)
+                j = session().get(f"https://m.stock.naver.com/api/stock/{code}/trend", params={"pageSize": size},
+                                  headers={"Referer": "https://m.stock.naver.com/"}, timeout=20).json()
+                _MOBILE_LAST["t"] = time.monotonic()
+            items = j if isinstance(j, list) else (j.get("result") or j.get("trends") or [])
+            if not items:
+                raise ValueError("빈 응답")
+            out = []
+            for it in items:
+                d = str(it.get("bizdate") or it.get("localTradedAt") or "")[:10].replace("-", "")
+                if len(d) != 8:
+                    continue
+                out.append({"date": pd.to_datetime(d, format="%Y%m%d"), "close": num(it.get("closePrice")),
+                            "volume": num(it.get("accumulatedTradingVolume")), "inst": num(it.get("organPureBuyQuant")),
+                            "foreign": num(it.get("foreignerPureBuyQuant")), "foreign_hold": None,
+                            "foreign_ratio": num(it.get("foreignerHoldRatio"))})
+            if not out:
+                raise ValueError("파싱 결과 없음")
+            return out
+        except Exception as e:
+            last_err = e
+            if attempt < 2:
+                time.sleep(0.5 * (attempt + 1))
+    log.warning("네이버 모바일 수급 실패 %s: %s", code, last_err)
+    return []
+
+
+FLOW_MODE = {"mode": None, "pc_dead": False}
 
 
 TOSS = {"data": None}
@@ -343,18 +423,24 @@ def flows_one(code: str) -> pd.DataFrame | None:
     cached = read_json(path, None)
     pages = C.KR_FLOW_PAGES if cached else C.KR_FLOW_HIST_PAGES
     rows = _toss_rows(code)
-    if not rows and FLOW_MODE["mode"] != "mobile":
+    if not rows:
+        rows = safe(lambda: _krx_flows(code, 60 if cached else 260), [], f"KRX 수급 {code}") or []
+    if not rows:
+        # 모바일은 1회 최대 60일치만 줌. 장기 이력은 KRX(위)에서 받고, 없으면 이후 실행에서 60일씩 누적됨.
+        rows = safe(lambda: _flows_mobile(code, 60), [], f"naver 모바일 수급 {code}") or []
+        if rows and FLOW_MODE["mode"] is None:
+            FLOW_MODE["mode"] = "mobile"
+            log.warning("KRX 수급 없음 → 네이버 모바일 API 사용")
+    if not rows and not FLOW_MODE.get("pc_dead"):
         for p in range(1, pages + 1):
             got = safe(lambda: _flows_page(code, p), [], f"naver 수급 {code}")
             if not got:
+                if p == 1 and not FLOW_MODE.get("pc_dead"):
+                    FLOW_MODE["pc_dead"] = True
+                    log.warning("네이버 PC 수급 페이지 빈 결과 → 이번 실행에서는 PC 수급 시도 중단")
                 break
             rows += got
             time.sleep(0.1)
-    if not rows:
-        rows = safe(lambda: _flows_mobile(code, 60 if cached else 240), [], f"naver 모바일 수급 {code}") or []
-        if rows and FLOW_MODE["mode"] is None:
-            FLOW_MODE["mode"] = "mobile"
-            log.warning("네이버 PC 수급 페이지 접근 불가 → 모바일 API 사용")
     old = pd.DataFrame(cached) if cached else pd.DataFrame()
     if not old.empty:
         old["date"] = pd.to_datetime(old["date"])
