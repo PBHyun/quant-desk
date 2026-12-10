@@ -514,12 +514,12 @@ def _krx_build_inner() -> dict:
     now = now_kst()
     end = now.date() if now.hour >= 17 else now.date() - timedelta(days=1)   # 장 마감 집계 후(17시 이후)만 당일 포함
     want = [end - timedelta(days=i) for i in range(0, 90 if not days else 14)]
-    # 대금·기관 세부(연기금·투신·사모) 칸이 없는 예전 기록도 다시 받아 채움. 최근 날짜부터, 한 번에 45일까지
+    # 대금·기관 세부(연기금·투신·사모) 칸이 없는 예전 기록도 다시 받아 채움(실행당 15일). 최근 날짜부터
     no_amt = sorted((k for k, v in days.items() if v and len(next(iter(v.values()))) < KRX_W), reverse=True)
     want = [d for d in want if d.weekday() < 5 and d.isoformat() not in days]
-    want = (want + [pd.Timestamp(k).date() for k in no_amt])[:45]
-    fails = 0
-    for d in sorted(want):
+    want = (want[:30] + [pd.Timestamp(k).date() for k in no_amt][:15])[:30]   # 실행당 최대 30일 (하루 10회 호출)
+    fails, empties, got_any = 0, 0, False
+    for d in sorted(want, reverse=True):          # 최근 날짜부터 (막히면 최근 자료라도 남도록)
         ds = d.strftime("%Y%m%d")
         rec = {}
         try:
@@ -536,7 +536,16 @@ def _krx_build_inner() -> dict:
                         if amt is not None and amt.get(code) == amt.get(code):
                             r[j + 2 if j < 2 else j] = int(amt[code])
                     time.sleep(0.3)
-            days[d.isoformat()] = rec
+            if rec:
+                days[d.isoformat()] = rec
+                got_any, empties = True, 0
+            else:
+                empties += 1
+                if got_any:                       # 다른 날은 받아졌는데 이 날만 비면 휴장일로 기록
+                    days[d.isoformat()] = {}
+                elif empties >= 3:                # 처음부터 3일 연속 빈 응답 → 로그인·차단 문제로 보고 중단
+                    log.warning("KRX 투자자별 순매수: 3일 연속 빈 응답 → 중단 (로그인·접속 확인)")
+                    break
             fails = 0
         except Exception as e:  # noqa: BLE001
             fails += 1
@@ -822,3 +831,53 @@ def sector_val() -> dict:
 def _med(s):
     s = pd.to_numeric(s, errors="coerce").dropna()
     return round(float(s.median()), 3) if len(s) >= 3 else None
+
+
+KRX_LOGIN = {"ok": None}
+
+
+def krx_login_check() -> bool:
+    """실행 시작 때 KRX 로그인을 한 번만 확인. 실패하면 이번 실행에서 KRX(pykrx) 를 전부 건너뜀.
+    (pykrx 는 로그인에 실패해도 오류를 내지 않고 요청마다 다시 로그인을 시도해, 수백 번 재시도로 실행이 매우 길어짐)
+    실패 이유(KRX 응답 코드·메시지)를 경고로 남김 — 아이디·비밀번호는 기록하지 않음."""
+    if KRX_LOGIN["ok"] is not None:
+        return KRX_LOGIN["ok"]
+    uid, pw = os.environ.get("KRX_ID"), os.environ.get("KRX_PW")
+    if not (uid and pw):
+        KRX_LOGIN["ok"] = False
+        return False
+    ua = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
+          "Chrome/120.0.0.0 Safari/537.36")
+    page = "https://data.krx.co.kr/contents/MDC/COMS/client/MDCCOMS001.cmd"
+    code, msg = "", ""
+    try:
+        import requests
+        s = requests.Session()
+        s.get(page, headers={"User-Agent": ua}, timeout=15)
+        s.get("https://data.krx.co.kr/contents/MDC/COMS/client/view/login.jsp?site=mdc",
+              headers={"User-Agent": ua, "Referer": page}, timeout=15)
+        payload = {"mbrNm": "", "telNo": "", "di": "", "certType": "", "mbrId": uid, "pw": pw}
+        r = s.post("https://data.krx.co.kr/contents/MDC/COMS/client/MDCCOMS001D1.cmd", data=payload,
+                   headers={"User-Agent": ua, "Referer": page}, timeout=15)
+        j = r.json() if r.text.strip().startswith("{") else {}
+        code, msg = j.get("_error_code", ""), j.get("_error_message", "")
+        if code == "CD011":   # 다른 곳에서 로그인 중 → 중복 로그인 허용으로 재시도
+            payload["skipDup"] = "Y"
+            j = s.post("https://data.krx.co.kr/contents/MDC/COMS/client/MDCCOMS001D1.cmd", data=payload,
+                       headers={"User-Agent": ua, "Referer": page}, timeout=15).json()
+            code, msg = j.get("_error_code", ""), j.get("_error_message", "")
+        if not j:
+            code, msg = f"HTTP {r.status_code}", r.text[:80].replace("\n", " ")
+    except Exception as e:  # noqa: BLE001
+        code, msg = "접속 실패", str(e)[:120]
+    ok = code == "CD001"
+    KRX_LOGIN["ok"] = ok
+    if ok:
+        log.info("KRX 로그인 확인 OK")
+    else:
+        hint = {"CD010": "비밀번호 변경 필요 → data.krx.co.kr 에서 로그인해 비밀번호를 바꾼 뒤 Secrets 의 KRX_PW 도 바꾸세요"}.get(
+            code, "아이디·비밀번호 확인 (간편로그인 계정은 안 됨, data.krx.co.kr 일반 회원)")
+        log.warning("KRX 로그인 실패 [%s] %s → 이번 실행은 KRX 건너뜀 · %s", code or "-", msg[:80], hint)
+        os.environ.pop("KRX_ID", None)     # pykrx 와 이 모듈의 KRX 경로가 모두 건너뛰도록
+        os.environ.pop("KRX_PW", None)
+    return ok

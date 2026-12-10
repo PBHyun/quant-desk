@@ -374,6 +374,7 @@ def collect():
     import data_13f, data_kr, data_macro, data_us
     macro, macro_raw = data_macro.collect()
     kr_uni = safe(data_kr.universe, pd.DataFrame(), "국내 유니버스")
+    safe(data_kr.krx_login_check, False, "KRX 로그인 확인")   # 실패 시 이번 실행의 KRX 경로를 모두 끔
     kr_px, kr_fl = data_kr.bulk(kr_uni) if len(kr_uni) else ({}, {})
     us_uni = data_us.universe()
     us_px = data_us.prices(us_uni["code"].tolist())
