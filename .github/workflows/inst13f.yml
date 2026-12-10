@@ -1,0 +1,37 @@
+name: inst13f
+
+on:
+  schedule:
+    - cron: "10 18 * * *"
+  workflow_dispatch: {}
+
+permissions:
+  contents: write
+
+concurrency:
+  group: dashboard
+  cancel-in-progress: false
+
+jobs:
+  fetch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install --quiet -r requirements.txt
+      - name: Fetch 13F filings
+        env:
+          SEC_USER_AGENT: ${{ secrets.SEC_USER_AGENT }}
+          INST13F_BUDGET: "250"
+        run: python scripts/inst13f_fetch.py
+      - name: Commit state
+        run: |
+          git config user.name "quant-desk-bot"
+          git config user.email "actions@users.noreply.github.com"
+          git add state/inst13f*.json state/cusip_map.json 2>/dev/null || true
+          git diff --cached --quiet || git commit -m "13F: $(date -u +'%Y-%m-%d %H:%M') UTC"
+          git pull --rebase --autostash || true
+          git push || echo "push skipped"
