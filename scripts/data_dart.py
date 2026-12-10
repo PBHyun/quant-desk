@@ -305,3 +305,93 @@ def quarters_from_hist(h: dict, n: int = 8) -> list[dict]:
             a, b = x.get(k), (p or {}).get(k)
             x[f"{k}_yoy"] = (a / b - 1) if a is not None and b and b > 0 else None
     return out[:n]
+
+
+# ---------------- 정책 저PBR 스크리닝용: 자기주식·최대주주 지분·배당 (종목당 3회, 30일 캐시) ----------------
+POLICY_CACHE = os.path.join(C.STATE_DIR, "dart_policy.json")
+POLICY_MAX_AGE = 30
+POLICY_PER_RUN = 200
+
+
+def _dart_list(path: str, corp: str, tries: list[tuple[int, str]]) -> list:
+    """여러 (연도, 보고서) 조합을 차례로 시도해 처음으로 자료가 있는 list 를 돌려줌."""
+    for y, rc in tries:
+        try:
+            j = session().get(f"{API}/{path}", timeout=30, params={
+                "crtfc_key": KEY(), "corp_code": corp, "bsns_year": str(y), "reprt_code": rc}).json()
+        except Exception:  # noqa: BLE001
+            continue
+        if j.get("status") == "000" and j.get("list"):
+            return j["list"]
+        time.sleep(0.05)
+    return []
+
+
+def _pct(x):
+    v = _amt(str(x).replace("%", "")) if x not in (None, "") else None
+    return v
+
+
+def _policy_one(corp: str) -> dict:
+    y = now_kst().year
+    recent = [(y, "11014"), (y, "11012"), (y, "11013"), (y - 1, "11011")]   # 3분기 → 반기 → 1분기 → 직전 사업보고서
+    out = {}
+    # 1) 주식의 총수: 발행주식·자기주식 (보통주)
+    for r in _dart_list("stockTotqySttus.json", corp, recent):
+        if "보통" in (r.get("se") or ""):
+            iss, tre = _amt(r.get("istc_totqy")), _amt(r.get("tesstk_co"))
+            if iss:
+                out["issued"], out["treasury"] = iss, tre or 0.0
+                out["treasury_pct"] = round((tre or 0.0) / iss * 100, 2)
+            break
+    # 2) 최대주주 및 특수관계인 지분 (보통주 '계' 행, 없으면 합산)
+    rows = [r for r in _dart_list("hyslrSttus.json", corp, recent) if "보통" in (r.get("stock_knd") or "보통")]
+    tot = [r for r in rows if (r.get("nm") or "").strip() in ("계", "합계")]
+    vals = [_pct(r.get("trmend_posesn_stock_qota_rt")) for r in (tot or rows)]
+    vals = [v for v in vals if v is not None]
+    if vals:
+        out["major_pct"] = round(vals[0] if tot else sum(vals), 2)
+    # 3) 배당에 관한 사항 (직전 사업보고서): 주당배당금·배당성향·시가배당률
+    for r in _dart_list("alotMatter.json", corp, [(y - 1, "11011"), (y - 2, "11011")]):
+        se, knd = (r.get("se") or "").replace(" ", ""), r.get("stock_knd") or ""
+        if knd and "보통" not in knd and "주당" in se:
+            continue
+        if "주당현금배당금" in se:
+            out["dps"], out["dps_prev"] = _amt(r.get("thstrm")), _amt(r.get("frmtrm"))
+        elif "현금배당성향" in se:
+            out["payout"] = _pct(r.get("thstrm"))
+        elif "현금배당수익률" in se:
+            out["div_yield_dart"] = _pct(r.get("thstrm"))
+    return out
+
+
+def policy_info(codes: list[str], cmap: dict) -> dict:
+    """자사주 비율·최대주주 지분·배당 (정책 저PBR 점수용). 30일 지난 것부터 실행당 최대 200종목 갱신."""
+    from concurrent.futures import ThreadPoolExecutor
+    from datetime import datetime
+    cache = read_json(POLICY_CACHE, {}) or {}
+    now = now_kst()
+
+    def age(c):
+        try:
+            return (now.replace(tzinfo=None) - datetime.fromisoformat(cache[c]["ts"]).replace(tzinfo=None)).days
+        except Exception:  # noqa: BLE001
+            return 999
+    stale = sorted([c for c in codes if c in cmap and age(c) >= POLICY_MAX_AGE], key=age, reverse=True)[:POLICY_PER_RUN]
+
+    def job(c):
+        time.sleep(0.1)
+        try:
+            return c, _policy_one(cmap[c])
+        except Exception as e:  # noqa: BLE001
+            log.warning("DART 정책지표 %s 실패: %s", c, str(e)[:100])
+            return c, None
+    got = 0
+    with ThreadPoolExecutor(3) as ex:
+        for c, d in ex.map(job, stale):
+            if d:
+                cache[c] = {"ts": now.isoformat(timespec="minutes"), **d}
+                got += 1
+    write_json(POLICY_CACHE, cache)
+    log.info("DART 자사주·최대주주·배당: 갱신 %d / 대상 %d / 보유 %d", got, len(stale), len(cache))
+    return {c: v for c, v in cache.items() if c in set(codes)}

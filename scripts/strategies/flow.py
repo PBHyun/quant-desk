@@ -137,6 +137,12 @@ def status_kr(ctx: dict) -> dict | None:
     fr = fl["foreign_ratio"].ffill()
     frc = fr.iloc[-1] - fr.iloc[-20] if len(fr.dropna()) >= 2 and fr.iloc[-20] == fr.iloc[-20] else None
     num = lambda v: None if v is None or v != v else round(float(v), 4)
+    sub = {}
+    for key, col in (("p", "pension_amt"), ("t", "trust_amt"), ("s", "pe_amt")):   # 기관 세부: 연기금·투신·사모 (KRX 대금만)
+        if col in fl and fl[col].notna().any():
+            x = pd.to_numeric(fl[col], errors="coerce")
+            sub[f"{key}_val5"], sub[f"{key}_val20"] = float(x.tail(5).sum(skipna=True)), float(x.tail(20).sum(skipna=True))
+            sub[f"{key}_run"] = int(_run_length((x > 0) & x.notna()).iloc[-1]) - int(_run_length((x < 0) & x.notna()).iloc[-1])
     return {"f_val5": f5, "i_val5": i5, "f_val20": f20, "i_val20": i20,
             "int5": num((f5 + i5) / tv20), "int20": num((f20 + i20) / tv20),
             "f_int5": num(f5 / tv20), "i_int5": num(i5 / tv20),
@@ -144,4 +150,4 @@ def status_kr(ctx: dict) -> dict | None:
             "f_run": int(f_run.iloc[-1]), "i_run": int(i_run.iloc[-1]),
             "fr": num(fr.iloc[-1]), "fr_chg20": num(frc), "tv20": tv20,
             "chg5": num(c.iloc[-1] / c.iloc[-6] - 1) if len(c) > 6 else None,
-            "flow_asof": fl.index[has][-1].strftime("%Y-%m-%d")}
+            "flow_asof": fl.index[has][-1].strftime("%Y-%m-%d"), **sub}

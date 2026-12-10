@@ -201,3 +201,11 @@ def long_prices(hist, n=1400):
         out[c] = pd.DataFrame({"close": cl, "open": cl * np.exp(r.normal(0, 0.006, n))}, index=idx)
     bench = pd.Series(2500 * np.exp(np.cumsum(rng.normal(0.0002, 0.01, n))), index=idx)
     return out, bench
+
+
+def kr_policy(codes):
+    """데모: 자사주·최대주주·배당 합성값."""
+    import random
+    rnd = random.Random(7)
+    return {c: {"treasury_pct": round(rnd.choice([0, 0, 1.5, 3, 6, 12]) + rnd.random(), 2), "major_pct": round(rnd.uniform(15, 60), 1),
+                "payout": round(rnd.uniform(0, 60), 1), "dps": rnd.choice([None, 500, 1000, 2500])} for c in codes}

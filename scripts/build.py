@@ -102,6 +102,78 @@ def flow_rank(rows: list[dict], earn: dict) -> list[dict]:
     return sorted(rows, key=lambda r: -(r.get("int5") or 0))
 
 
+HOLDCO_NAMES = {"SK", "LG", "CJ", "LS", "GS", "두산", "한화", "HD현대", "효성", "코오롱", "롯데지주", "한진칼", "DL", "HL홀딩스",
+                "삼성물산", "아모레퍼시픽홀딩스", "한국앤컴퍼니", "SK디스커버리", "OCI홀딩스", "포스코홀딩스", "POSCO홀딩스", "세아홀딩스",
+                "풀무원", "동원산업", "하림지주", "大成홀딩스", "BGF", "F&F홀딩스", "HDC", "KISCO홀딩스", "한솔홀딩스", "SK스퀘어"}
+FIN_SECTORS = ("은행", "증권", "보험", "기타금융", "카드", "금융")
+
+
+def lowpbr_screen(ctxs: list[dict], pol: dict, flows: dict, base, earn: dict) -> list[dict]:
+    """정책 저PBR (국내): PBR 1배 미만 중 정책 수혜 요인을 점수화.
+    - ROE 대비 저평가(PBR-ROE 괴리) / 자사주 비율(3차 상법 소각 의무화 → 소각 시 주당가치↑)
+    - 배당성향·시가배당률(배당소득 분리과세·주주환원 압박) / 최대주주 지분(최대주주 주식평가 개편·주가누르기 방지 논의)
+    - 지주사(중복상장·주주평등 논의) / 120일선 위(가치함정 회피) / 20일 외국인·기관 순매수(수급 확인)
+    매수 신호가 아니라 후보 목록이며 진입·손절가는 가치투자·추세추종 탭 기준."""
+    rows = []
+    for c in ctxs:
+        f, df = c["fund"], c["df"]
+        pbr, roe, per = f.get("pbr"), f.get("roe"), f.get("per")
+        if not pbr or pbr <= 0 or pbr >= 1.0:
+            continue
+        p = pol.get(c["code"]) or {}
+        tv20 = float((df["close"] * df["volume"]).tail(20).mean())
+        if tv20 < C.MIN_TRADING_VALUE["KR"] / 3:     # 거래대금 10억 미만은 제외
+            continue
+        name, sec = c["name"], c.get("sector") or ""
+        holdco = name in HOLDCO_NAMES or "홀딩스" in name or "지주" in name
+        fin = any(k in sec for k in FIN_SECTORS) or name.endswith(("금융", "금융지주"))
+        tre, maj, pay = p.get("treasury_pct"), p.get("major_pct"), p.get("payout")
+        dps = p.get("dps")
+        dy = dps / c["price"] if dps and c["price"] else (p.get("div_yield_dart") / 100 if p.get("div_yield_dart") else None)
+        above120 = bool(df["close"].iloc[-1] > df["close"].tail(120).mean()) if len(df) >= 120 else None
+        fl = flows.get(c["code"]) or {}
+        b, t = {}, []
+        b["PBR 깊이"] = round(min(1.0, max(0.0, (1 - pbr) / 0.7)) * 25, 1)
+        if roe is None:
+            b["ROE"] = 0
+        elif roe < 0:
+            b["ROE"] = -15
+            t.append(f"적자(ROE {roe:.1f}%)")
+        else:
+            b["ROE"] = 20 if roe >= 10 else 12 if roe >= 6 else 5 if roe >= 3 else 0
+            if roe >= 8:
+                t.append(f"ROE {roe:.1f}%인데 PBR {pbr:.2f}")
+        if tre is not None:
+            b["자사주"] = 15 if tre >= 10 else 10 if tre >= 5 else 5 if tre >= 2 else 0
+            if tre >= 2:
+                t.append(f"자사주 {tre:.1f}% (소각 의무화)")
+        if pay is not None or dy is not None:
+            b["배당"] = 15 if (pay or 0) >= 40 or (dy or 0) >= 0.04 else 8 if (pay or 0) >= 25 or (dy or 0) >= 0.025 else 0
+            if b["배당"]:
+                t.append("배당" + (f" 성향 {pay:.0f}%" if pay else "") + (f" 수익률 {dy * 100:.1f}%" if dy else ""))
+        if maj is not None:
+            b["최대주주 지분"] = 10 if maj >= 40 else 5 if maj >= 30 else 0
+            if maj >= 30:
+                t.append(f"최대주주 {maj:.0f}%")
+        if holdco:
+            b["지주사"] = 10
+            t.append("지주사 (중복상장·주주평등)")
+        if fin:
+            t.append("금융")
+        if above120 is not None:
+            b["120일선 위"] = 5 if above120 else -5
+        fi = fl.get("int20")
+        if fi is not None:
+            b["20일 수급"] = 5 if fi >= 0.2 else -5 if fi <= -0.2 else 0
+        score = max(0.0, min(100.0, sum(b.values())))
+        e = earn.get(("KR", c["code"]))
+        rows.append({**base(c), "score": round(score, 1), "pbr": round(pbr, 3), "roe": roe, "per": per, "treasury_pct": tre,
+                     "major_pct": maj, "payout": pay, "div_yield": dy, "holdco": holdco, "fin": fin, "above120": above120,
+                     "int20": fi, "tv20": tv20, "breakdown": b, "tags": t, "earnings": e, "has_policy": bool(p)})
+    rows.sort(key=lambda r: -r["score"])
+    return rows[:150]
+
+
 def pct_rank(values: pd.Series, higher_better=True) -> pd.Series:
     r = values.rank(pct=True) * 100
     return r if higher_better else 100 - r
@@ -143,7 +215,8 @@ def collect():
         earnings = {("KR", kr_uni["code"].iloc[0]): (pd.Timestamp.today() + pd.Timedelta(days=2)).strftime("%Y-%m-%d"),
                     ("US", us_uni["code"].iloc[0]): (pd.Timestamp.today() + pd.Timedelta(days=3)).strftime("%Y-%m-%d")}
         return dict(macro=macro, macro_raw=macro_raw, kr_uni=kr_uni, kr_px=kr_px, kr_fl=kr_fl, us_uni=us_uni, us_px=us_px,
-                    us_fund=us_fund, f13=S.f13(), etf=S.etfs(), fin=fin, mode="DEMO", kr_sectors=kr_sectors, earnings=earnings)
+                    us_fund=us_fund, f13=S.f13(), etf=S.etfs(), fin=fin, mode="DEMO", kr_sectors=kr_sectors, earnings=earnings,
+                    kr_policy=S.kr_policy(list(kr_px.keys())))
 
     import data_13f, data_kr, data_macro, data_us
     macro, macro_raw = data_macro.collect()
@@ -176,8 +249,12 @@ def collect():
         cmap = safe(data_dart.corp_map, {}, "DART 고유번호")
         for code, dt in (safe(lambda: data_dart.next_earnings(list(kr_px.keys()), cmap), {}, "국내 실적일") or {}).items():
             earnings[("KR", code)] = dt
+        kr_policy = safe(lambda: data_dart.policy_info(list(kr_px.keys()), cmap or {}), {}, "DART 자사주·배당") or {}
+    else:
+        kr_policy = {}
     return dict(macro=macro, macro_raw=macro_raw, kr_uni=kr_uni, kr_px=kr_px, kr_fl=kr_fl, us_uni=us_uni, us_px=us_px,
-                us_fund=us_fund, f13=f13, etf=etf, fin=fin, mode="LIVE", kr_sectors=kr_sectors, earnings=earnings, fin_q=fin_q)
+                us_fund=us_fund, f13=f13, etf=etf, fin=fin, mode="LIVE", kr_sectors=kr_sectors, earnings=earnings, fin_q=fin_q,
+                kr_policy=kr_policy)
 
 
 def build():
@@ -355,6 +432,8 @@ def build():
                 if fs:
                     out["flow"].append({**b, **fs})
     out["flow"] = flow_rank(out["flow"], earn)
+    out["lowpbr"] = lowpbr_screen([c for c in ctxs if c["market"] == "KR"], d.get("kr_policy") or {},
+                                  {r["code"]: r for r in out["flow"]}, base, earn)
     for k in ("trend", "value"):
         rows = sorted(out[k], key=lambda r: -r["buy"])
         keep = []

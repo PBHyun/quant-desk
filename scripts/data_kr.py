@@ -481,6 +481,7 @@ def _toss_rows(code: str) -> list[dict]:
 
 
 KRXF = {"data": None}
+KRX_W = 7   # krx_flows.json 하루·종목 기록 칸 수
 _KRXF_LOCK = threading.Lock()   # bulk() 가 여러 스레드로 flows_one 을 부르므로 일괄 수집은 한 번만
 
 
@@ -502,7 +503,9 @@ def _krx_build_inner() -> dict:
         return {}
     path = os.path.join(C.STATE_DIR, "krx_flows.json")
     st = read_json(path, {}) or {}
-    days = st.get("days", {})          # {"YYYY-MM-DD": {코드: [외국인 순매수량, 기관 순매수량, 외국인 순매수대금, 기관 순매수대금]}}  ({} = 휴장일)
+    # {"YYYY-MM-DD": {코드: [외국인 순매수량, 기관 순매수량, 외국인 순매수대금, 기관 순매수대금,
+    #                         연기금 순매수대금, 투신 순매수대금, 사모 순매수대금]}}  ({} = 휴장일)
+    days = st.get("days", {})
     try:
         from pykrx import stock as pk
     except Exception as e:  # noqa: BLE001
@@ -511,8 +514,8 @@ def _krx_build_inner() -> dict:
     now = now_kst()
     end = now.date() if now.hour >= 17 else now.date() - timedelta(days=1)   # 장 마감 집계 후(17시 이후)만 당일 포함
     want = [end - timedelta(days=i) for i in range(0, 90 if not days else 14)]
-    # 대금(원) 칸이 없는 예전 기록(12/10 이전 형식)도 다시 받아 채움. 최근 날짜부터, 한 번에 45일까지
-    no_amt = sorted((k for k, v in days.items() if v and len(next(iter(v.values()))) < 4), reverse=True)
+    # 대금·기관 세부(연기금·투신·사모) 칸이 없는 예전 기록도 다시 받아 채움. 최근 날짜부터, 한 번에 45일까지
+    no_amt = sorted((k for k, v in days.items() if v and len(next(iter(v.values()))) < KRX_W), reverse=True)
     want = [d for d in want if d.weekday() < 5 and d.isoformat() not in days]
     want = (want + [pd.Timestamp(k).date() for k in no_amt])[:45]
     fails = 0
@@ -521,16 +524,17 @@ def _krx_build_inner() -> dict:
         rec = {}
         try:
             for mk in ("KOSPI", "KOSDAQ"):
-                for inv, j in (("외국인", 0), ("기관합계", 1)):
+                for inv, j in (("외국인", 0), ("기관합계", 1), ("연기금", 4), ("투신", 5), ("사모", 6)):
                     df = pk.get_market_net_purchases_of_equities(ds, ds, mk, inv)
                     if df is None or df.empty:
                         continue
                     amt = df["순매수거래대금"] if "순매수거래대금" in df else None
                     for code, v in df["순매수거래량"].items():
-                        r = rec.setdefault(str(code), [None, None, None, None])
-                        r[j] = int(v)
+                        r = rec.setdefault(str(code), [None] * KRX_W)
+                        if j < 2:
+                            r[j] = int(v)
                         if amt is not None and amt.get(code) == amt.get(code):
-                            r[j + 2] = int(amt[code])
+                            r[j + 2 if j < 2 else j] = int(amt[code])
                     time.sleep(0.3)
             days[d.isoformat()] = rec
             fails = 0
@@ -558,8 +562,8 @@ def _krx_build_inner() -> dict:
     data: dict[str, list] = {}
     for k in sorted(days, reverse=True):
         for code, v in days[k].items():
-            fo, ins, fa, ia = (list(v) + [None] * 4)[:4]
-            data.setdefault(code, []).append([k, fo, ins, ratio.get(code) if k == rdate else None, fa, ia])
+            fo, ins, fa, ia, pa, ta, sa = (list(v) + [None] * KRX_W)[:KRX_W]
+            data.setdefault(code, []).append([k, fo, ins, ratio.get(code) if k == rdate else None, fa, ia, pa, ta, sa])
     n_days = sum(1 for v in days.values() if v)
     log.info("KRX 투자자별 수급(일괄): %d 거래일 · %d 종목 (최근 %s)", n_days, len(data), last_day)
     return data
@@ -571,7 +575,8 @@ def _krx_rows(code: str) -> list[dict]:
     if not recs or (pd.Timestamp(now_kst().date()) - pd.Timestamp(recs[0][0])).days > 5:
         return []
     return [{"date": pd.Timestamp(d), "foreign": fo, "inst": ins, "foreign_ratio": fr,
-             "foreign_amt": fa, "inst_amt": ia, "src": "krx"} for d, fo, ins, fr, fa, ia in recs]
+             "foreign_amt": fa, "inst_amt": ia, "pension_amt": pa, "trust_amt": ta, "pe_amt": sa, "src": "krx"}
+            for d, fo, ins, fr, fa, ia, pa, ta, sa in recs]
 
 
 def _merge_toss_krx(toss: list[dict], krx: list[dict]) -> list[dict]:
@@ -585,7 +590,7 @@ def _merge_toss_krx(toss: list[dict], krx: list[dict]) -> list[dict]:
         if t is None:
             by[r["date"]] = dict(r)
             continue
-        for k in ("foreign", "inst", "foreign_amt", "inst_amt"):
+        for k in ("foreign", "inst", "foreign_amt", "inst_amt", "pension_amt", "trust_amt", "pe_amt"):
             if r.get(k) is not None:
                 t[k] = r[k]
         if t.get("foreign_ratio") is None:
