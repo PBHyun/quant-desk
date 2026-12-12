@@ -34,12 +34,23 @@ function secFrom(id, html, open = true) {
   const m = html.match(/^\s*<div class="section"[^>]*><h2>([\s\S]*?)<\/h2>([\s\S]*?)<\/div>/);
   return m ? sec(id, m[1], m[2].replace(/^\s*<span class="small muted">([\s\S]*)<\/span>\s*$/, '$1'), html.slice(m[0].length), open) : html;
 }
+// 섹션 안의 작은 접기 (처음 상태는 open 값, 이후 사용자가 바꾼 상태 기억)
+function sub(id, title, body, open = false) {
+  const op = CLOSED[id] === undefined ? open : !CLOSED[id];
+  return `<details class="subsec" id="s-${id}" ${op ? 'open' : ''} ontoggle="secT('${id}',this.open)"><summary>${title}</summary>${body}</details>`;
+}
 function secT(id, o) { CLOSED[id] = !o; try { localStorage.qdClosed = JSON.stringify(CLOSED); } catch (e) {} }
 function toc(items) { return `<div class="toc">${items.filter(Boolean).map(([id, t]) => `<a href="javascript:void(0)" onclick="jump('${id}')">${t}</a>`).join('')}</div>`; }
 function jump(id) { const el = document.getElementById('s-' + id); if (!el) return; el.open = true; window.scrollTo({top: el.getBoundingClientRect().top + window.scrollY - document.querySelector('header').offsetHeight - 8, behavior: 'smooth'}); }
-const LIM = {};
-const lim = (key, rows) => rows.slice(0, LIM[key] || 30);
-const moreBtn = (key, total, re) => { const n = LIM[key] || 30; return total > n ? `<button class="more" onclick="LIM['${key}']=${n}+50;${re}">더 보기 · ${n}/${total} (+50)</button>` : ''; };
+// 표는 100개씩 페이지로 (LIM[key] = 현재 페이지 번호, 0부터)
+const LIM = {}, PG = 100;
+const lim = (key, rows) => { const n = Math.max(0, Math.min(LIM[key] || 0, Math.ceil(rows.length / PG) - 1)); LIM[key] = n; return rows.slice(n * PG, n * PG + PG); };
+const moreBtn = (key, total, re) => {
+  const pages = Math.ceil(total / PG), n = LIM[key] || 0; if (pages <= 1) return '';
+  const go = i => `onclick="LIM['${key}']=${i};${re};document.getElementById('tbl')?.scrollIntoView({block:'start'})"`;
+  const btn = i => `<button ${go(i)} class="${i === n ? 'on' : ''}">${i * PG + 1}–${Math.min(total, i * PG + PG)}</button>`;
+  return `<div class="pager"><button ${n > 0 ? go(n - 1) : 'disabled'}>◀ 이전</button><div class="seg">${Array.from({length: pages}, (_, i) => btn(i)).join('')}</div><button ${n < pages - 1 ? go(n + 1) : 'disabled'}>다음 ▶</button><span class="small muted">총 ${total}종목</span></div>`;
+};
 
 async function load() {
   const get = n => fetch(`data/${n}.json?t=${Date.now()}`).then(r => r.ok ? r.json() : null).catch(() => null);
@@ -266,7 +277,7 @@ function viewStrat(k) {
       <label class="small muted">최소 매수점수 <input id="min" type="number" min="0" max="100" step="5" value="${UI.min}" style="width:64px"></label>
     </div><div id="tbl"></div>`;
   $('#srt').value = UI.sort;
-  const re = () => { LIM.strat = 30; renderTable(k, rows0); };
+  const re = () => { LIM.strat = 0; renderTable(k, rows0); };
   $('#sg').onclick = e => { if (e.target.dataset.v) { UI.sig = e.target.dataset.v; viewStrat(k); } };
   $('#cap').onclick = e => { if (e.target.dataset.v) { UI.cap = e.target.dataset.v; viewStrat(k); } };
   $('#srt').onchange = e => { UI.sort = e.target.value; re(); };
@@ -295,8 +306,8 @@ function viewLowPbr() {
     </div><div id="tbl"></div>`;
   if (!['ALL', '대형', '중형', '소형'].includes(UI.cap)) UI.cap = 'ALL';
   for (const id of ['lp', 'lpk', 'cap', 'lpg']) $('#' + id).onclick = e => { const v = e.target.closest('button')?.dataset.v; if (v) { UI[id] = v; if (id === 'lpg') UI.lpk = 'ALL'; viewLowPbr(); } };
-  $('#q').oninput = e => { UI.q = e.target.value; LIM.lp = 30; renderLowPbr(rows0, G); };
-  LIM.lp = 30; window._lpRows = rows0; renderLowPbr(rows0, G);
+  $('#q').oninput = e => { UI.q = e.target.value; LIM.lp = 0; renderLowPbr(rows0, G); };
+  LIM.lp = 0; window._lpRows = rows0; renderLowPbr(rows0, G);
 }
 function renderLowPbr(rows0, G) {
   const q = UI.q.trim().toLowerCase(), mx = +UI.lp;
@@ -321,7 +332,7 @@ function renderLowPbr(rows0, G) {
       <td class="num hm dim">${pv(r.major_pct, 0)}</td>
       <td class="l hm">${(r.tags || []).map(t => `<span class="tag">${esc(t)}</span>`).join('')}${r.above120 === false ? '<span class="tag" style="color:var(--down)">120일선 아래</span>' : ''}</td></tr>`).join('')}</tbody></table></div>
     ${moreBtn('lp', total, `renderLowPbr(window._lpRows, '${G}')`)}
-    <div class="small dim" style="margin-top:6px">${rows.length}/${total}종목 · 점수 아래 작은 글씨는 점수가 가장 큰 두 항목 (마우스를 올리면 전체) · 업종 내 = 같은 업종에서 PBR이 낮은 순위</div>`;
+    <div class="small dim" style="margin-top:6px">점수 아래 작은 글씨는 점수가 가장 큰 두 항목 (마우스를 올리면 전체) · 업종 내 = 같은 업종에서 PBR이 낮은 순위</div>`;
 }
 
 /* ---------------- 수급현황 (국내) ---------------- */
@@ -355,7 +366,7 @@ function viewFlow() {
       <input id="q" placeholder="종목명/코드 검색" value="${esc(UI.q)}" style="width:150px">
     </div><div id="tbl"></div>`;
   window._flRows = rows0;
-  const re = () => { LIM.fl = 30; renderFlow(rows0); };
+  const re = () => { LIM.fl = 0; renderFlow(rows0); };
   for (const id of ['fside', 'fper', 'cap', 'frun']) if ($('#' + id)) $('#' + id).onclick = e => { if (e.target.dataset.v) { UI[id] = e.target.dataset.v; viewFlow(); } };
   $('#fonly').onchange = e => { UI.fonly = e.target.checked; re(); };
   $('#q').oninput = e => { UI.q = e.target.value; re(); };
@@ -388,7 +399,7 @@ function renderFlow(rows0) {
       <td class="num hm">${isNum(r.fr) ? r.fr.toFixed(1) + '%' : '-'}<br><span class="small ${cls(r.fr_chg20)}">${isNum(r.fr_chg20) ? '20일 ' + sgn(r.fr_chg20, 2) + '%p' : ''}</span></td>
       <td class="l hm">${(r.tags || []).map(t => `<span class="tag">${esc(t)}</span>`).join('')}${r.earnings ? `<span class="tag">실적 ${esc(r.earnings.slice(5))}</span>` : ''}</td></tr>`).join('')}</tbody></table></div>
     ${moreBtn('fl', total, 'renderFlow(window._flRows)')}
-    <div class="small dim" style="margin-top:6px">${rows.length}/${total}종목 · 행을 누르면 차트와 최근 15일 수급</div>`;
+    <div class="small dim" style="margin-top:6px">행을 누르면 차트와 최근 15일 수급</div>`;
 }
 const SIG_RANK = {매수: 0, 관심: 1, 중립: 2, 매도: 3};
 function renderTable(k, rows0) {
@@ -413,7 +424,7 @@ function renderTable(k, rows0) {
         목표 <span class="up">${price(r.target, r.market)} (${pct(r.reward_pct)})</span> · <b style="color:${rrc(r)}">${f2(r.rr, 1)}R</b></td>
       <td class="l hm">${(r.tags || []).map(t => `<span class="tag">${esc(t)}</span>`).join('')}</td></tr>`).join('')}</tbody></table></div>
     ${moreBtn('strat', total, `renderTable('${k}', ((D.strat || {})['${k}'] || []).filter(inU))`)}
-    <div class="small dim" style="margin-top:6px">${Math.min(total, LIM.strat || 30)}/${total}종목 · R = 손익비(목표까지 이익 ÷ 손절까지 손실) · 행을 누르면 차트·점수 근거·포지션 계산<span class="om"> · 휴대폰에서는 지표·매매 계획·태그를 종목을 누르면 볼 수 있습니다</span></div>`;
+    <div class="small dim" style="margin-top:6px">R = 손익비(목표까지 이익 ÷ 손절까지 손실) · 행을 누르면 차트·점수 근거·포지션 계산<span class="om"> · 휴대폰에서는 지표·매매 계획·태그를 종목을 누르면 볼 수 있습니다</span></div>`;
 }
 
 /* ---------------- 종목 상세 ---------------- */
@@ -565,11 +576,12 @@ function flowsHtml() {
     ${sig ? `<div class="g22" style="margin-bottom:12px">${sig}</div>` : ''}
     ${kr}${krm}
     ${route}<div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(250px,1fr))">${tiles}</div>
-    <div class="grid g2" style="margin-top:12px"><div class="card"><h3>ICI 주간 펀드·ETF 순유출입 <span class="small muted">장기 뮤추얼펀드 + ETF 합산 추정</span></h3>${ici}${(I.errors || []).length ? `<div class="small dim">${I.errors.map(esc).join(' · ')}</div>` : ''}</div>
+    ${sub('ici', '美 펀드 흐름 · MMF · CFTC 레버리지 펀드 포지션', `<div class="grid g2"><div class="card"><h3>ICI 주간 펀드·ETF 순유출입 <span class="small muted">장기 뮤추얼펀드 + ETF 합산 추정</span></h3>${ici}${(I.errors || []).length ? `<div class="small dim">${I.errors.map(esc).join(' · ')}</div>` : ''}</div>
       <div class="card"><h3>美 MMF 잔고 <span class="small muted">${esc(M.src || 'ICI 주간')} · 대기자금</span></h3>${mmf}</div></div>
-    <div class="card" style="margin-top:12px"><h3>CFTC 레버리지 펀드 포지션 <span class="small muted">헤지펀드·CTA (TFF, 선물)</span></h3>${cft}</div>`;
+    <div class="card" style="margin-top:12px"><h3>CFTC 레버리지 펀드 포지션 <span class="small muted">헤지펀드·CTA (TFF, 선물)</span></h3>${cft}</div>`, false)}`;
   const after = () => {
-    if (mt.length && $('#mmfc')) lwcLines($('#mmfc'), [{points: (M.dates || []).map((d, i) => [d, M.total[i]])}]);
+    const drawMmf = () => { if (mt.length && $('#mmfc') && !$('#mmfc').dataset.done) { $('#mmfc').dataset.done = 1; lwcLines($('#mmfc'), [{points: (M.dates || []).map((d, i) => [d, M.total[i]])}]); } };
+    const ic = $('#s-ici'); if (ic) { if (ic.open) drawMmf(); ic.addEventListener('toggle', () => ic.open && drawMmf()); }
     if (K.deposit && $('#krdep')) lwcLines($('#krdep'), [{points: K.deposit.series}]);
     if (K.credit && $('#krcrd')) lwcLines($('#krcrd'), [{points: K.credit.series}]);
   };
@@ -758,7 +770,7 @@ function viewCommittee() {
     <div class="grid" style="grid-template-columns:minmax(0,1fr) 340px;align-items:start" id="cgrid"><div id="ctbl"></div><div id="cbasket"></div></div>
     ${sec('prin', '원칙 스크린 · 13F가 없는 거장', '그레이엄·멍거·린치·오닐 — 실제 포트폴리오를 볼 수 없는 거장의 원칙을 규칙으로 옮겨 종목을 거릅니다', `<div id="prin">${principleBlock()}</div>`, false)}`;
   const re = () => viewCommittee();
-  LIM.com = 30;
+  LIM.com = 0;
   $('#cst').onclick = e => { if (e.target.dataset.v) { CUI.strat = e.target.dataset.v; re(); } };
   $('#cmk').onclick = e => { if (e.target.dataset.v) { CUI.mk = e.target.dataset.v; re(); } };
   $('#cfl').onclick = e => { if (e.target.dataset.v) { CUI.filter = e.target.dataset.v; re(); } };
@@ -788,7 +800,7 @@ function comTable() {
       <td class="l om small" onclick="comDetail('${r.market}','${r.code}')"><span class="up">사자 ${r.n_bull ?? 0}</span> · <span class="down">팔자 ${r.n_bear ?? 0}</span>${r.n_price ? ` · 비쌈 ${r.n_price}` : ''}</td>
       <td class="num ${cls(c.conv)}" onclick="comDetail('${r.market}','${r.code}')"><b>${sgn(c.conv)}</b></td><td class="l">${vTag(r.verdict, 'entry')} ${vTag(r.verdict, 'hold')}${r.f13?.length ? ' <span class="tag" title="거장 펀드 실제 13F 보유">13F</span>' : ''}</td></tr>`; }).join('')}</tbody></table></div>
     ${moreBtn('com', total, 'comTable()')}
-    <div class="small dim" style="margin-top:6px">${rows.length}/${total}종목 · 체크하면 오른쪽 포트폴리오에 담김 · 흐린 열은 이 전략에서 표가 반영되지 않는 직원</div>` : '<div class="empty">조건에 맞는 종목이 없습니다.</div>';
+    <div class="small dim" style="margin-top:6px">체크하면 오른쪽 포트폴리오에 담김 · 흐린 열은 이 전략에서 표가 반영되지 않는 직원</div>` : '<div class="empty">조건에 맞는 종목이 없습니다.</div>';
 }
 function toggleBasket(id, on) { on ? CUI.basket.add(id) : CUI.basket.delete(id); comBasket(); }
 function comBasket() {
