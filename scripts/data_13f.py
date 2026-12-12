@@ -159,13 +159,15 @@ def _resolve_cik(key: str, cik: str, kw: str, cache: dict) -> tuple[str, dict]:
 
 
 def _all_13f(j: dict, cik: str, since: str) -> list[dict]:
-    """분기말(reportDate)별 마지막 13F-HR (정정 /A 제외). recent 에 없으면 과거 파일 페이지까지 확인."""
-    rows = []
+    """분기말(reportDate)별 마지막 13F-HR. 정정(/A)은 그 분기 원본이 없을 때만 사용
+    (예: 퍼싱스퀘어 2026Q2 는 원본 없이 13F-HR/A 로만 제출). recent 에 없으면 과거 파일 페이지까지 확인."""
+    rows, amend = [], []
 
     def take(r):
         for form, acc, rep, fd in zip(r.get("form", []), r.get("accessionNumber", []), r.get("reportDate", []), r.get("filingDate", [])):
-            if form == "13F-HR" and rep and rep >= since:
-                rows.append({"acc": acc, "period": rep, "filed": fd})
+            if rep and rep >= since and form in ("13F-HR", "13F-HR/A"):
+                (rows if form == "13F-HR" else amend).append({"acc": acc, "period": rep, "filed": fd, "cik": cik,
+                                                               "amend": form != "13F-HR"})
     take(j["filings"]["recent"])
     oldest = min((r["period"] for r in rows), default="9999")
     if oldest > since[:4] + "-03-31":
@@ -177,7 +179,55 @@ def _all_13f(j: dict, cik: str, since: str) -> list[dict]:
     best = {}
     for r in sorted(rows, key=lambda x: x["filed"]):
         best[r["period"]] = r       # 같은 분기 여러 건이면 가장 늦게 낸 것
+    for r in sorted(amend, key=lambda x: x["filed"]):
+        if r["period"] not in best or best[r["period"]].get("amend"):
+            best[r["period"]] = r   # 원본이 없는 분기만 정정본으로 채움 (일부만 고친 정정본이 원본을 덮지 않게)
     return [best[k] for k in sorted(best)]
+
+
+def _successor(key: str, cik: str, kw: str, after: str, cache: dict) -> list[dict]:
+    """설정 CIK 의 13F 가 끊겼을 때, 같은 이름(키워드)의 다른 13F 제출사가 그 뒤 분기를 내는지 찾음.
+    예: 퍼싱스퀘어 2026년 중반부터 모회사 Pershing Square Inc. 명의로 제출. 찾은 CIK 는 state/inst13f_cik.json 의 'key+' 에 저장."""
+    import re as _re
+    cands = [cache[key + "+"]] if cache.get(key + "+") else []
+    if not cands:
+        try:
+            r = _sec().get("https://www.sec.gov/cgi-bin/browse-edgar", timeout=30, params={
+                "action": "getcompany", "company": kw, "type": "13F-HR", "dateb": "", "owner": "include", "count": "40", "output": "atom"})
+            cands = list(dict.fromkeys(c.zfill(10) for c in (_re.findall(r"<cik>(\d+)</cik>", r.text) or _re.findall(r"CIK=(\d{10})", r.text))))
+        except Exception as e:  # noqa: BLE001
+            log.warning("13F %s: 후속 제출사 검색 실패 %s", key, str(e)[:100])
+            return []
+    best, best_n = [], ("", 0)
+    for c in cands:
+        if c == cik:
+            continue
+        try:
+            j = _submissions(c)
+        except Exception:  # noqa: BLE001
+            continue
+        if kw.upper() not in (j.get("name") or "").upper():
+            continue
+        fl = [f for f in _all_13f(j, c, after) if f["period"] > after]
+        # 가장 최근 분기를 낸 곳, 같으면 분기 수가 많은 곳 (지주사·GP 등 보유 몇 줄짜리 명의를 피하려고 마지막에 금액으로 한 번 더 확인)
+        n = (fl[-1]["period"], len(fl)) if fl else ("", 0)
+        if n > best_n:
+            best, best_n = [dict(f, filer=j.get("name")) for f in fl], n
+            cache[key + "+"] = c
+        time.sleep(0.15)
+    if best:
+        log.warning("13F %s: %s 이후 분기는 %s (CIK %s) 명의로 이어 받음", key, after, best[0]["filer"], cache[key + "+"])
+    return best
+
+
+def _drop_self(eq: dict, names: dict, kw: str) -> tuple[dict, float]:
+    """운용사 자기 회사 주식(예: Pershing Square Inc. 가 보유한 PS 주식)은 투자 판단이 아니므로 비중 계산에서 뺌."""
+    import re as _re
+    if not kw:
+        return eq, 0.0
+    pat = _re.compile(r"(?<![A-Z0-9])" + _re.escape(kw.upper()) + r"(?![A-Z0-9])")
+    drop = [cu for cu in eq if pat.search((names.get(cu) or "").upper())]
+    return {cu: v for cu, v in eq.items() if cu not in drop}, sum(eq[cu][0] for cu in drop)
 
 
 def _holdings_full(cik: str, acc: str, names: dict) -> tuple[dict, dict]:
@@ -238,7 +288,12 @@ def collect_inst(budget: int | None = None) -> dict:
             try:
                 cik, j = _resolve_cik(key, cik, kw, cikc)
                 fl = _all_13f(j, cik, C.INST_13F_FROM)
-                meta[key] = {"group": grp, "label": label, "cik": cik, "edgar_name": j.get("name")}
+                meta[key] = {"group": grp, "label": label, "cik": cik, "edgar_name": j.get("name"), "kw": kw}
+                if fl and fl[-1]["period"] < _expected_period():
+                    nxt = _successor(key, cik, kw, fl[-1]["period"], cikc)
+                    if nxt:
+                        fl = fl + nxt
+                        meta[key]["successor"] = {"cik": cikc.get(key + "+"), "name": nxt[0]["filer"], "from": nxt[0]["period"]}
                 have = st.setdefault(key, {})
                 if not fl:
                     log.warning("13F 기관 %s(%s): 2025년 이후 13F-HR 없음 — CIK·제출 명의 확인", key, j.get("name"))
@@ -256,8 +311,16 @@ def collect_inst(budget: int | None = None) -> dict:
     done = 0
     for rank, period, key, cik, f in todo[:max(budget, 0)]:
         try:
-            eq, opt = _holdings_full(cik, f["acc"], names)
+            eq, opt = _holdings_full(f.get("cik") or cik, f["acc"], names)
+            eq, self_v = _drop_self(eq, names, meta[key].get("kw") or "")
             st[key][period] = {"acc": f["acc"], "filed": f["filed"], "eq": eq, "opt": opt}
+            if f.get("amend"):
+                st[key][period]["amend"] = True
+            if f.get("filer"):
+                st[key][period]["filer"] = f["filer"]
+            if self_v:
+                st[key][period]["self_value"] = round(self_v)
+                log.info("13F %s %s: 자기 회사 주식 $%.1f억 비중 계산 제외", key, period, self_v / 1e8)
             done += 1
             log.info("13F %s %s: %d 종목", key, period, len(eq))
             time.sleep(0.2)

@@ -94,9 +94,10 @@ def universe() -> pd.DataFrame:
             df["index"] = "S&P500"
             frames.append(df)
     if C.US_INCLUDE_NDX:
-        df = safe(lambda: _wiki_table("https://en.wikipedia.org/wiki/Nasdaq-100", ("Ticker", "Symbol", "Ticker symbol")), None, "NDX 목록(위키)")
+        # (12/12) 위키 표 구조가 바뀌어 매번 실패 → Nasdaq 공식 목록을 1순위, 위키는 대체
+        df = safe(_nasdaq100_api, None, "NDX 목록(Nasdaq)")
         if df is None:
-            df = safe(_nasdaq100_api, None, "NDX 목록(Nasdaq)")
+            df = safe(lambda: _wiki_table("https://en.wikipedia.org/wiki/Nasdaq-100", ("Ticker", "Symbol", "Ticker symbol")), None, "NDX 목록(위키)")
         if df is not None:
             df["index"] = "NDX"
             frames.append(df)

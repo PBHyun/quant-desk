@@ -278,6 +278,8 @@ def collect(market: str, codes: list[str], infos: dict | None = None) -> dict[st
             return (now - datetime.fromisoformat(cache[c]["ts"])).days
         except Exception:
             return 999
+    if market == "KR":
+        codes = [c for c in codes if c not in getattr(C, "KR_NO_FIN", ())]
     stale = sorted([c for c in codes if age(c) >= MAX_AGE_DAYS], key=age, reverse=True)[:REFRESH_PER_RUN[market]]
 
     cmap = None
