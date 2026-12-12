@@ -298,3 +298,9 @@ S&P500(위키) + 나스닥100(위키 → Nasdaq 목록 대체) 외에, Nasdaq �
 - **KRX Open API 2027-01-29 종료** (`config.KRX_OPENAPI_END`): 그날 이후 자동으로 건너뛰고 경고. 같은 자료는 공공데이터포털(`DATA_GO_KR_KEY`, 금융위원회 주식시세정보).
 - **국내 유니버스 순서 변경**: KRX Open API → KRX 웹(당일, 로그인/비로그인) → 공공데이터포털(전 영업일) → 네이버 PC → 네이버 모바일 → 캐시. 네이버 PC 시총 페이지는 개편으로 깨져 뒤로 내림.
 - **대체 경로 점검**: Actions → `uni-test` → Run workflow (수동 전용, 커밋 없음). Open API·공공데이터포털 각각으로 뽑은 국내 유니버스의 종목 수·겹침·기준일 차이와 KRX 비로그인 조회 가능 여부를 실행 요약(Summary)에 표로 표시.
+
+## 35. ICI 원본 업로더 (집 PC) + OFR 전체 MMF (update30)
+- ICI(ici.org)는 GitHub 서버 접속을 403으로 막지만 가정용 인터넷은 열림 → 집 PC가 매일 10:00 ICI 주간 표(장기펀드+ETF 흐름, MMF 잔고)의 **표 부분만** 받아 `ici-raw` 브랜치에 올리고, 정기 실행은 이 파일을 먼저 읽음(10일 넘게 안 올라오면 ICI 직접 → 실패 시 연준 개인 MMF 대체).
+- 설치: `tools/ici-uploader` 폴더를 PC에 받아 `install.bat` 더블클릭 → GitHub 세분화 토큰(이 저장소만, Contents 읽기·쓰기) 붙여넣기 → 작업 스케줄러 '매일 10:00(꺼져 있었으면 켜진 뒤)' 등록 + 1회 실행. 토큰은 `%USERPROFILE%\.quantdesk\github_token.txt`에만 저장(저장소에 올리지 않음). 수동 실행은 `run_now.bat`, 기록은 `%USERPROFILE%\.quantdesk\ici_upload.log`.
+- ICI 표는 날짜가 첫 행에 있어 기존 파서가 한 번도 읽지 못했음 → 첫 행을 머리줄로 올리도록 수정.
+- **OFR 전체 MMF(월간)**: 미 재무부 금융조사국 `MMF-MMF_TOT-M`(SEC N-MFP 기반 월말 투자 합계, 키 불필요)을 MMF 카드에 함께 표시 — 주간 자료가 개인 MMF뿐일 때 기관 자금까지 보완.
