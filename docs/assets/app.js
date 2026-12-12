@@ -61,6 +61,8 @@ async function load() {
   $('#updated').textContent = `업데이트 ${D.meta.updated_at} KST`;
   if (D.meta.degraded?.length) $('#updated').insertAdjacentHTML('afterend', ` <span class="pill" style="color:var(--bad)">⚠ ${D.meta.degraded.join('·')} 데이터 수집 부족 — 이번 회차 신호 기록·모의매매 생략</span>`);
   const na = D.alerts?.new || 0;
+  const iu = D.sum?.flows?.ici?.upload;
+  if (iu?.stale) $('#updated').insertAdjacentHTML('afterend', ` <a href="#macro" class="pill" style="text-decoration:none;color:var(--bad)" title="집 PC 업로더(매일 10:00)나 금요일 Claude 예약 작업을 확인하세요">⚠ ICI 업로드 멈춤${iu.last ? ' · 마지막 ' + iu.last.slice(5).replace('-', '/') : ''}</a>`);
   if (na) $('#updated').insertAdjacentHTML('afterend', ` <a href="#paper" class="pill" style="text-decoration:none;color:var(--warn)">🔔 새 알림 ${na}</a>`);
   const rg = D.macro?.regime || {};
   $('#regimePills').innerHTML = ['KR', 'US'].filter(k => rg[k]).map(k =>
@@ -580,7 +582,7 @@ function flowsHtml() {
     ${sig ? `<div class="g22" style="margin-bottom:12px">${sig}</div>` : ''}
     ${kr}${krm}
     ${route}<div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(250px,1fr))">${tiles}</div>
-    ${sub('ici', '美 펀드 흐름 · MMF · CFTC 레버리지 펀드 포지션', `<div class="grid g2"><div class="card"><h3>ICI 주간 펀드·ETF 순유출입 <span class="small muted">장기 뮤추얼펀드 + ETF 합산 추정${I.combined_src ? ' · ' + esc(I.combined_src) : ''}</span></h3>${ici}${(I.errors || []).length ? `<div class="small dim">${I.errors.map(esc).join(' · ')}</div>` : ''}</div>
+    ${sub('ici', '美 펀드 흐름 · MMF · CFTC 레버리지 펀드 포지션', `<div class="grid g2"><div class="card"><h3>ICI 주간 펀드·ETF 순유출입 <span class="small muted">장기 뮤추얼펀드 + ETF 합산 추정${I.combined_src ? ' · ' + esc(I.combined_src) : ''}</span></h3>${ici}${I.upload?.stale ? `<div class="small" style="color:var(--bad)">⚠ 집 PC 업로드가 10일 넘게 없음${I.upload.last ? ' (마지막 ' + esc(I.upload.last) + ')' : ''} — 표 숫자는 이전 기록. PC의 ici_upload.log 확인</div>` : ''}${(I.errors || []).length ? `<div class="small dim">${I.errors.map(esc).join(' · ')}</div>` : ''}</div>
       <div class="card"><h3>美 MMF 잔고 <span class="small muted">${esc(M.src || 'ICI 주간')} · 대기자금</span></h3>${mmf}${ofr}</div></div>
     <div class="card" style="margin-top:12px"><h3>CFTC 레버리지 펀드 포지션 <span class="small muted">헤지펀드·CTA (TFF, 선물)</span></h3>${cft}</div>`, false)}`;
   const after = () => {
