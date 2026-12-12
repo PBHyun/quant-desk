@@ -497,7 +497,7 @@ def build():
             continue
         info = d["us_fund"].get(r["code"], {})
         ctxs.append({"code": r["code"], "name": (info or {}).get("shortName") or r.get("name") or r["code"], "market": "US",
-                     "exchange": r.get("index", ""), "sector": r.get("sector") or (info or {}).get("sector") or "",
+                     "exchange": r.get("index", ""), "ndx": bool(r.get("ndx")), "sector": r.get("sector") or (info or {}).get("sector") or "",
                      "df": enrich(df), "flows": None, "fund": us_fund_norm(info, float(df["close"].iloc[-1]))})
     for c in ctxs:
         df = c["df"]
@@ -561,7 +561,7 @@ def build():
     # ---------- 전략 ----------
     def base(c):
         return {"asof": c["df"].index[-1].strftime("%Y-%m-%d"),
-                "code": c["code"], "name": c["name"], "market": c["market"], "exchange": c["exchange"], "sector": c["sector"],
+                "code": c["code"], "name": c["name"], "market": c["market"], "exchange": c["exchange"], "ndx": c.get("ndx", False), "sector": c["sector"],
                 "price": c["price"], "chg1d": c["chg1d"], "r3m": c["r3m"], "rs": c.get("rs_pct"),
                 "mcap": c["fund"].get("mcap"), "regime": reg_of[c["market"]]["score"]}
 
@@ -720,7 +720,7 @@ def build():
         periods = d["fin"].get((c["market"], c["code"]))
         agents, snap = committee.evaluate(periods, c["price"], c["market"],
                                           committee.is_financial(c["name"], c["sector"] or ""), c["fund"])
-        com_rows.append({"code": c["code"], "name": c["name"], "market": c["market"], "exchange": c["exchange"],
+        com_rows.append({"code": c["code"], "name": c["name"], "market": c["market"], "exchange": c["exchange"], "ndx": c.get("ndx", False),
                          "sector": c["sector"], "price": c["price"], "chg1d": c["chg1d"], "agents": agents,
                          "pe": snap["pe_raw"] if snap else None, "pb": snap["pb_raw"] if snap else None,
                          "pe_adj": snap["pe"] if snap else None, "sec_per": c["fund"].get("sec_per"),

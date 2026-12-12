@@ -102,7 +102,9 @@ def universe() -> pd.DataFrame:
             df["index"] = "NDX"
             frames.append(df)
     if frames:
+        ndx = set(frames[-1]["code"]) if len(frames[-1]) and frames[-1]["index"].iloc[0] == "NDX" else set()
         uni = pd.concat(frames).drop_duplicates("code")
+        uni["ndx"] = uni["code"].isin(ndx)   # (12/13) 나스닥100 소속 표시 — S&P500 과 겹치는 종목도 스크리너 '나스닥100' 에 나오게
         for ex, (mn, mx) in C.US_SCREEN.items():
             scr = safe(lambda: _nasdaq_screener(ex, mn), None, f"스크리너 {ex}")
             if scr is None:
@@ -121,7 +123,8 @@ def universe() -> pd.DataFrame:
         log.warning("미국 유니버스 캐시 사용 (%d)", len(cached))
         uni = pd.DataFrame(cached)
     uni["market"] = "US"
-    log.info("미국 유니버스 %d 종목", len(uni))
+    uni["ndx"] = uni["ndx"].fillna(False).astype(bool) if "ndx" in uni else (uni["index"] == "NDX")
+    log.info("미국 유니버스 %d 종목 (나스닥100 %d)", len(uni), int(uni["ndx"].sum()))
     return uni
 
 
