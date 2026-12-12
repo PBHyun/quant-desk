@@ -26,7 +26,8 @@ class _Collect(logging.Handler):
 
     def emit(self, r):
         import re
-        m = r.getMessage()
+        from util import scrub
+        m = scrub(r.getMessage())
         head = m.split(":", 1)[0]
         key = re.sub(r"\b[0-9A-Z]{6}\b|\b\d+\b", "#", head)
         g = self.groups.setdefault(key, {"n": 0, "sample": m[:400]})
@@ -107,6 +108,20 @@ HOLDCO_NAMES = {"SK", "LG", "CJ", "LS", "GS", "두산", "한화", "HD현대", "�
                 "삼성물산", "아모레퍼시픽홀딩스", "한국앤컴퍼니", "SK디스커버리", "OCI홀딩스", "포스코홀딩스", "POSCO홀딩스", "세아홀딩스",
                 "풀무원", "동원산업", "하림지주", "大成홀딩스", "BGF", "F&F홀딩스", "HDC", "KISCO홀딩스", "한솔홀딩스", "SK스퀘어"}
 FIN_SECTORS = ("은행", "증권", "보험", "기타금융", "카드", "금융")
+FIN_NAME_WORDS = ("금융", "은행", "증권", "보험", "화재", "해상", "손해", "생명", "캐피탈", "카드", "리츠", "저축")
+FIN_NAMES = {"코리안리", "삼성카드", "기업은행", "카카오뱅크", "카카오페이", "메리츠금융지주"}
+
+
+def kr_is_fin(name: str, sector: str = "", induty: str | None = None, gics: str = "") -> bool:
+    """국내 금융업 판정: 업종명 → KSIC(64 금융·65 보험·66 금융서비스) → 거래소 GICS → 회사명 키워드.
+    (업종 자료가 없을 때 이름 끝 '금융'만 보면 DB손해보험·삼성증권·코리안리 같은 보험·증권사가 비금융으로 섞였음)"""
+    if any(k in (sector or "") for k in FIN_SECTORS):
+        return True
+    if induty and str(induty)[:2] in ("64", "65", "66"):
+        return True
+    if gics == "금융":
+        return True
+    return name in FIN_NAMES or any(w in (name or "") for w in FIN_NAME_WORDS)
 
 
 def _lists() -> dict:
@@ -173,8 +188,7 @@ def lowpbr_screen(ctxs: list[dict], pol: dict, flows: dict, base, earn: dict, fi
         p = pol.get(code) or {}
         p0 = ((fin.get(("KR", code)) or [{}]) or [{}])[0]
         name, sec = c["name"], c.get("sector") or ""
-        is_fin = any(k in sec for k in FIN_SECTORS) or name.endswith(("금융", "금융지주")) or \
-            (krx_lp or {}).get("gics", "") == "금융"
+        is_fin = kr_is_fin(name, sec, p.get("induty"), (krx_lp or {}).get("gics", ""))
         holdco = name in HOLDCO_NAMES or "홀딩스" in name or ("지주" in name and not is_fin)
         mcap = f.get("mcap") or (c["price"] * p["issued"] if p.get("issued") else None)
         tre, maj, pay = p.get("treasury_pct"), p.get("major_pct"), p.get("payout")
@@ -237,8 +251,9 @@ def lowpbr_screen(ctxs: list[dict], pol: dict, flows: dict, base, earn: dict, fi
                      "treasury_pct": tre, "major_pct": maj, "payout": pay if pay is not None else _f((hd or {}).get("payout")),
                      "div_yield": dy, "holdco": holdco, "fin": is_fin, "above120": above120, "int20": fl.get("int20"),
                      "krx_lowpbr": bool(krx_lp), "valueup_hdiv": bool(hd), "valueup_best": (best or {}).get("award"),
-                     "tv20": tv20, "breakdown": b, "tags": t, "earnings": earn.get(("KR", code)), "has_policy": bool(p),
-                     "has_cash": p.get("cash") is not None})
+                     "tv20": tv20, "breakdown": b, "tags": t, "earnings": earn.get(("KR", code)),
+                     "has_policy": any(k in p for k in ("treasury_pct", "major_pct", "payout", "cash")),
+                     "has_cash": p.get("cash") is not None, "induty": p.get("induty")})
     rows.sort(key=lambda r: -r["score"])
     return [r for r in rows if r["group"] == "비금융"][:150] + [r for r in rows if r["group"] == "금융"][:60]
 
@@ -277,7 +292,8 @@ def lowpbr_track(rows: list[dict], ctxs: list[dict], raw: dict, t0) -> dict:
     지금까지·3개월(63거래일)·6개월(126거래일) 수익률을 코스피와 비교. state/lowpbr_track.json 에 누적."""
     path = os.path.join(C.STATE_DIR, "lowpbr_track.json")
     st = read_json(path, {}) or {}
-    cohorts = st.get("cohorts", [])
+    # v2: 금융 판정 수정(보험·증권이 비금융으로 섞였던 12/11 첫 기록은 버리고 다시 기록)
+    cohorts = [c for c in st.get("cohorts", []) if c.get("v") == 2]
     iso = t0.isocalendar()
     wk, today = f"{iso[0]}-W{iso[1]:02d}", t0.strftime("%Y-%m-%d")
     kospi = raw.get("KOSPI")
@@ -287,7 +303,7 @@ def lowpbr_track(rows: list[dict], ctxs: list[dict], raw: dict, t0) -> dict:
             continue
         top = [r for r in rows if r.get("group") == g][:20]
         if len(top) >= 5:
-            cohorts.append({"week": wk, "date": today, "group": g,
+            cohorts.append({"week": wk, "date": today, "group": g, "v": 2,
                             "bench0": float(kospi.iloc[-1]) if kospi is not None and len(kospi) else None,
                             "picks": [[r["code"], r["name"], r["price"], r["score"]] for r in top]})
     st["cohorts"] = cohorts[-120:]
@@ -332,6 +348,18 @@ def pct_rank(values: pd.Series, higher_better=True) -> pd.Series:
     return r if higher_better else 100 - r
 
 
+TIMES, _T = {}, {"t": None}
+
+
+def mark(label: str):
+    """단계별 소요 시간(분)을 last_run.json 의 timings 에 남김 — 실행이 길어질 때 원인 찾기용."""
+    import time as _tm
+    now = _tm.time()
+    if _T["t"] is not None:
+        TIMES[label] = round((now - _T["t"]) / 60, 2)
+    _T["t"] = now
+
+
 def collect():
     if C.OFFLINE:
         import synthetic as S
@@ -372,15 +400,22 @@ def collect():
                     kr_policy=S.kr_policy(list(kr_px.keys())), inst13=S.inst13())
 
     import data_13f, data_kr, data_macro, data_us
+    mark("start")
     macro, macro_raw = data_macro.collect()
+    mark("매크로")
     kr_uni = safe(data_kr.universe, pd.DataFrame(), "국내 유니버스")
     safe(data_kr.krx_login_check, False, "KRX 로그인 확인")   # 실패 시 이번 실행의 KRX 경로를 모두 끔
+    mark("국내 유니버스·KRX 확인")
     kr_px, kr_fl = data_kr.bulk(kr_uni) if len(kr_uni) else ({}, {})
+    mark("국내 일봉·수급")
     us_uni = data_us.universe()
     us_px = data_us.prices(us_uni["code"].tolist())
+    mark("미국 유니버스·일봉")
     us_fund = data_us.fundamentals(list(us_px.keys()))
+    mark("미국 펀더멘털")
     f13 = safe(data_13f.collect, {}, "13F")
     inst13 = safe(data_13f.collect_inst, {}, "13F 기관") or {}
+    mark("13F")
     etf = data_us.prices(["SPY", "TLT", "IEF", "GLD", "DBC", "VOO", "VTI", "VXUS", "BND"])
     for code in ["069500", "304660", "148070", "132030", "261220", "360750"]:
         d = data_kr.ohlcv_one(code, "KOSPI")
@@ -390,12 +425,13 @@ def collect():
     fin = {("KR", c): v for c, v in data_fin.collect("KR", list(kr_px.keys())).items()}
     fin.update({("US", c): v for c, v in data_fin.collect("US", list(us_px.keys()), us_fund).items()})
     fin_q = {("US", c): q for c, q in data_fin.cached_quarters("US").items()}
+    mark("ETF·재무 이력")
     kr_secval = safe(data_kr.sector_val, {}, "KRX 업종·PER") or {}
     kr_sectors = {k: v[0] for k, v in (kr_secval.get("map") or {}).items() if v and v[0]}
     if len(kr_sectors) < 100:
         kr_sectors = safe(data_kr.sectors, {}, "국내 업종") or {}
         if len(kr_sectors) < 100:
-            log.warning("국내 업종 분류를 받지 못함 (KRX·네이버 모두 실패) → 업종 상대가치는 시장 기준으로 대체")
+            log.warning("국내 업종 분류를 받지 못함 (KRX·네이버 모두 실패) → DART 업종코드(KSIC)로 대체")
     earnings = {}
     now_ts = now_kst().timestamp()
     for code, info in (us_fund or {}).items():
@@ -409,7 +445,16 @@ def collect():
         cmap = safe(data_dart.corp_map, {}, "DART 고유번호")
         for code, dt in (safe(lambda: data_dart.next_earnings(list(kr_px.keys()), cmap), {}, "국내 실적일") or {}).items():
             earnings[("KR", code)] = dt
+        mark("업종·실적일")
         kr_policy = safe(lambda: data_dart.policy_info(list(kr_px.keys()), cmap or {}), {}, "DART 자사주·배당") or {}
+        mark("DART 자사주·배당·현금")
+        induty = safe(lambda: data_dart.induty_map(list(kr_px.keys()), cmap or {}), {}, "DART 업종코드") or {}
+        for c, ind in induty.items():
+            kr_policy.setdefault(c, {})["induty"] = ind
+            if len(kr_sectors) < 100 or not kr_sectors.get(c):        # KRX·네이버 업종이 없으면 KSIC 업종으로
+                sec = data_dart.ksic_sector(ind)
+                if sec:
+                    kr_sectors[c] = sec
     else:
         kr_policy = {}
     return dict(macro=macro, macro_raw=macro_raw, kr_uni=kr_uni, kr_px=kr_px, kr_fl=kr_fl, us_uni=us_uni, us_px=us_px,
@@ -609,7 +654,8 @@ def build():
     ires = None
     if d.get("inst13"):
         import inst13f
-        ires = safe(lambda: inst13f.analyze(d["inst13"]), None, "13F 기관 분석")
+        tick0 = d["inst13"].get("_tick") or read_json(os.path.join(C.STATE_DIR, "cusip_map.json"), {}) or {}
+        ires = safe(lambda: inst13f.analyze(d["inst13"], tick0), None, "13F 기관 분석")
         if ires:
             if d["mode"] == "LIVE":
                 import data_13f
@@ -750,7 +796,8 @@ def build():
         d["mode"] == "LIVE" and (_sg_prev.get("week") != wk or _sg_prev.get("version", 1) < 2
                                  or "rebal_days" not in ((read_json(bt_state, {}) or {}).get("rules") or {})))   # 검증·운용 규칙이 바뀌면 바로 재실행
     elapsed = (now_kst() - t0).total_seconds() / 60
-    if weekly_due and elapsed > 45 and os.environ.get("QD_BACKTEST") != "1":
+    mark("전략·위원회·모의매매")
+    if weekly_due and elapsed > 75 and os.environ.get("QD_BACKTEST") != "1":   # 워크플로 제한 180분 — 백테스트(약 20~40분) 여유
         # 첫 실행처럼 수집이 오래 걸린 회차는 주간 검증을 다음 실행으로 미뤄 90분 제한 안에 끝내고 캐시부터 저장
         log.warning("수집에 %.0f분 소요 → 주간 신호검증·백테스트는 다음 실행으로 연기", elapsed)
         weekly_due = False
@@ -934,4 +981,6 @@ if __name__ == "__main__":
                                                               "warnings": [status["error"]], "n_warnings": 1, "counts": {}})
     status.update(finished=now_kst().strftime("%Y-%m-%d %H:%M:%S"), seconds=round(time.time() - t_start),
                   warnings=WARN.msgs, n_warnings=sum(g["n"] for g in WARN.groups.values()))
+    mark("마무리(백테스트 포함)")
+    status["timings_min"] = TIMES
     write_json(os.path.join(C.STATE_DIR, "last_run.json"), status)

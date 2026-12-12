@@ -105,7 +105,7 @@ INST_13F = {
         "elliott": ("0001791786", "Elliott (폴 싱어)", "ELLIOTT INVESTMENT"),
         "soros": ("0001029160", "Soros Fund", "SOROS FUND"),
         "duquesne": ("0001536411", "Duquesne (드러켄밀러)", "DUQUESNE FAMILY"),
-        "greenlight": ("0001079114", "Greenlight (데이비드 아인혼)", "GREENLIGHT CAPITAL"),
+        "greenlight": ("0001489933", "Greenlight (데이비드 아인혼)", "DME CAPITAL"),   # 13F 는 DME Capital Management 명의로 제출
         "valueact": ("0001418814", "ValueAct", "VALUEACT"),
         "trian": ("0001345471", "Trian (넬슨 펠츠)", "TRIAN"),
         "d1": ("0001747057", "D1 Capital", "D1 CAPITAL"),

@@ -1,3 +1,4 @@
+import re
 import json
 import logging
 import math
@@ -94,3 +95,41 @@ def num(x, default=np.nan):
         return f if math.isfinite(f) else default
     except Exception:
         return default
+
+
+# ── 비밀값 가리기: 경고·로그·last_run.json 에 API 키가 URL째 찍혀 공개 저장소에 커밋되는 것을 막음 ──
+_SECRET_Q = re.compile(r"(?i)\b(crtfc_key|auth_?key|api_?key|apikey|servicekey|access_?token|token|secret|password|passwd|pw|key)=([^&\s'\"<>)]+)")
+
+
+def _secret_values():
+    vals = []
+    for k, v in os.environ.items():
+        if v and len(v) >= 6 and re.search(r"KEY|TOKEN|SECRET|PASS|_PW$|_ID$|AGENT", k.upper()) and not k.upper().startswith(("GITHUB_", "RUNNER_", "PATH")):
+            vals.append(v.strip())
+    return sorted(set(vals), key=len, reverse=True)
+
+
+def scrub(text) -> str:
+    """URL 쿼리의 키 값과 환경변수 비밀값을 *** 로 바꿈."""
+    t = _SECRET_Q.sub(lambda m: m.group(1) + "=***", str(text))
+    for v in _secret_values():
+        if v in t:
+            t = t.replace(v, "***")
+    return t
+
+
+class ScrubFilter(logging.Filter):
+    def filter(self, record):
+        try:
+            msg = record.getMessage()
+            clean_msg = scrub(msg)
+            if clean_msg != msg:
+                record.msg, record.args = clean_msg, None
+        except Exception:  # noqa: BLE001
+            pass
+        return True
+
+
+log.addFilter(ScrubFilter())
+for _h in logging.getLogger().handlers:
+    _h.addFilter(ScrubFilter())

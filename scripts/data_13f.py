@@ -217,6 +217,14 @@ def _holdings_full(cik: str, acc: str, names: dict) -> tuple[dict, dict]:
             {k: [round(v[0]), round(v[1])] for k, v in opt.items()})
 
 
+def _expected_period() -> str:
+    """제출 기한(분기말+45일)이 지난 가장 최근 분기말."""
+    from datetime import date, timedelta
+    d = date.today() - timedelta(days=46)
+    q = (d.month - 1) // 3
+    return date(d.year, 3 * q, [31, 30, 30, 31][q - 1]).isoformat() if q else date(d.year - 1, 12, 31).isoformat()
+
+
 def collect_inst(budget: int | None = None) -> dict:
     """설정된 펀드들의 2025Q1~ 분기별 13F 를 state 에 누적. 새 공시만 받고, 최신 분기부터(모든 펀드의 최근 2개 분기가 먼저 차도록)
     실행당 budget 건까지. 정기 대시보드 실행은 적게(INST_13F_PER_RUN), 별도 워크플로(inst13f.yml)는 많이 받음."""
@@ -232,6 +240,10 @@ def collect_inst(budget: int | None = None) -> dict:
                 fl = _all_13f(j, cik, C.INST_13F_FROM)
                 meta[key] = {"group": grp, "label": label, "cik": cik, "edgar_name": j.get("name")}
                 have = st.setdefault(key, {})
+                if not fl:
+                    log.warning("13F 기관 %s(%s): 2025년 이후 13F-HR 없음 — CIK·제출 명의 확인", key, j.get("name"))
+                elif fl[-1]["period"] < _expected_period():
+                    log.warning("13F 기관 %s(%s): 최근 분기 13F 없음 (마지막 %s) — 제출 명의 변경 가능성", key, j.get("name"), fl[-1]["period"])
                 for rank, f in enumerate(reversed(fl)):
                     if have.get(f["period"], {}).get("acc") != f["acc"]:
                         todo.append((rank, f["period"], key, cik, f))
@@ -259,7 +271,7 @@ def collect_inst(budget: int | None = None) -> dict:
     return {"state": st, "names": names, "meta": meta}
 
 
-def map_tickers(cusips: list[str], limit: int = 400) -> dict:
+def map_tickers(cusips: list[str], limit: int = 600) -> dict:
     """OpenFIGI 로 CUSIP→티커 (캐시 없는 것만, 실행당 limit 개)."""
     cache = read_json(CUSIP_CACHE, {}) or {}
     todo = [c for c in dict.fromkeys(cusips) if c not in cache][:limit]

@@ -11,11 +11,50 @@ import zipfile
 import xml.etree.ElementTree as ET
 
 import config as C
-from util import log, now_kst, read_json, session, write_json
+from util import log, now_kst, read_json, write_json
+from util import session as _base_session
 
 API = "https://opendart.fss.or.kr/api"
 CORP_CACHE = os.path.join(C.STATE_DIR, "dart_corp.json")
 KEY = lambda: os.environ.get("DART_API_KEY")
+
+# ── 연결 차단기: DART 서버가 응답하지 않으면(접속 타임아웃) 호출마다 최대 2분씩 기다리며 실행이 1시간 넘게 늘어짐.
+#    연속 5번 접속 실패하면 이번 실행에서는 DART 를 건너뛰고 저장된 자료(캐시)를 그대로 씀. ──
+_DOWN = {"fails": 0, "down": False, "warned": False}
+DART_FAIL_LIMIT = 5
+
+
+class _DartSession:
+    def __init__(self):
+        import requests
+        from requests.adapters import HTTPAdapter
+        from urllib3.util.retry import Retry
+        self._s = _base_session()
+        retry = Retry(total=2, connect=1, backoff_factor=0.8, status_forcelist=[429, 500, 502, 503, 504])
+        self._s.mount("https://", HTTPAdapter(max_retries=retry, pool_maxsize=16))
+        self._exc = (requests.exceptions.ConnectTimeout, requests.exceptions.ConnectionError)
+
+    def get(self, url, timeout=30, **kw):
+        if _DOWN["down"]:
+            raise RuntimeError("DART 연결 차단 중(이번 실행 건너뜀)")
+        try:
+            r = self._s.get(url, timeout=(8, timeout), **kw)
+        except self._exc:
+            _DOWN["fails"] += 1
+            if _DOWN["fails"] >= DART_FAIL_LIMIT and not _DOWN["down"]:
+                _DOWN["down"] = True
+                log.warning("DART 서버 접속 %d회 연속 실패 → 이번 실행은 DART 건너뛰고 저장된 자료 사용", _DOWN["fails"])
+            raise
+        _DOWN["fails"] = 0
+        return r
+
+
+def session():
+    return _DartSession()
+
+
+def dart_down() -> bool:
+    return _DOWN["down"]
 
 # (키, account_id 후보, account_nm 후보, 재무제표 구분)
 ACCOUNTS = [
@@ -311,7 +350,8 @@ def quarters_from_hist(h: dict, n: int = 8) -> list[dict]:
 POLICY_CACHE = os.path.join(C.STATE_DIR, "dart_policy.json")
 POLICY_MAX_AGE = 30
 POLICY_PER_RUN = 180
-POLICY_VER = 3          # 2: 현금성자산·차입금(순현금), 3: 유휴자산(투자부동산·관계기업·투자증권) → 예전 캐시는 다시 받음
+DIAG = {}
+POLICY_VER = 4          # 4: 차입금·현금·유휴자산을 계정 ID·이름 포함으로 찾도록 수정(3 이하는 차입금 0 오류) → 다시 받음
 CASH_NM = ("현금및현금성자산", "단기금융상품", "단기금융자산", "단기투자자산", "단기예금")
 IDLE_NM = ("투자부동산", "관계기업투자", "관계기업및공동기업투자", "공동기업및관계기업투자", "관계기업투자주식", "지분법적용투자주식",
            "관계기업및조인트벤처투자", "장기투자증권", "매도가능금융자산", "장기매도가능증권", "장기금융상품",
@@ -319,9 +359,30 @@ IDLE_NM = ("투자부동산", "관계기업투자", "관계기업및공동기업
 DEBT_NM = ("단기차입금", "유동성장기차입금", "유동성장기부채", "유동성사채", "장기차입금", "사채", "차입금", "유동성차입금")
 
 
+def _bs_kind(r: dict) -> str | None:
+    """재무상태표 한 행을 현금성 / 차입금 / 유휴자산 / 무관 으로 분류 (계정 ID 우선, 없으면 계정명 포함 여부).
+    회사마다 계정명이 달라('차입금', '단기차입금', '유동성장기부채', '사채' …) 정확히 같은 이름만 찾으면 대부분 놓침."""
+    aid = (r.get("account_id") or "")
+    nm = (r.get("account_nm") or "").replace(" ", "")
+    if any(x in nm for x in ("할인발행차금", "상환할증금", "이자", "충당", "보증금", "미지급", "리스")):
+        return None
+    if aid in ("ifrs-full_CashAndCashEquivalents", "ifrs-full_ShortTermDepositsNotClassifiedAsCashEquivalents") or \
+            nm in ("현금및현금성자산",) or any(x in nm for x in ("단기금융상품", "단기금융자산", "단기투자자산", "단기예금", "단기예치금")):
+        return "cash"
+    if ("Borrowings" in aid or "BondsIssued" in aid or "Debentures" in aid) or \
+            (("차입금" in nm or nm.endswith("사채") or "유동성장기부채" in nm) and "대여" not in nm):
+        return "debt"
+    if aid in ("ifrs-full_InvestmentProperty", "ifrs-full_InvestmentsInAssociates", "ifrs-full_InvestmentsInJointVentures",
+               "ifrs-full_InvestmentsInAssociatesAndJointVentures", "ifrs-full_InvestmentsAccountedForUsingEquityMethod") or \
+            any(x in nm for x in ("투자부동산", "관계기업", "공동기업", "지분법", "장기투자증권", "매도가능", "장기금융상품")) or \
+            ("기타포괄손익" in nm and "공정가치" in nm and "금융자산" in nm):
+        return "idle"
+    return None
+
+
 def _bs_cash_debt(corp: str, tries: list[tuple[int, str]]) -> dict:
-    """최신 분기/반기/사업보고서 재무상태표에서 현금성자산(현금+단기금융상품)과 이자부 차입금(차입금+사채).
-    계정명은 회사마다 달라 이름으로 찾음 (확실하지 않은 계정은 빠질 수 있음, 리스부채 제외)."""
+    """최신 분기/반기/사업보고서 재무상태표에서 현금성자산·이자부 차입금(차입금·사채)·유휴자산(투자부동산·관계기업·투자증권).
+    합계 행(예: '차입금' 총계)과 세부 행이 같이 있으면 이중 계산을 막으려고 '총계 성격 행'(이름이 정확히 '차입금')은 세부가 없을 때만 씀."""
     for y, rc in tries:
         try:
             rows = _report(corp, y, rc)
@@ -332,24 +393,25 @@ def _bs_cash_debt(corp: str, tries: list[tuple[int, str]]) -> dict:
         if not rows:
             continue
         bs = [r for r in rows if r.get("sj_div") == "BS"]
-        cash = debt = idle = 0.0
-        seen = set()
+        tot = {"cash": 0.0, "debt": 0.0, "idle": 0.0}
+        seen, debt_total = set(), None
         for r in bs:
-            nm = (r.get("account_nm") or "").replace(" ", "")
+            k = _bs_kind(r)
             v = _amt(r.get("thstrm_amount"))
-            if v is None or nm in seen:
+            if not k or v is None:
                 continue
-            if nm in CASH_NM:
-                cash += v
-                seen.add(nm)
-            elif nm in DEBT_NM:
-                debt += v
-                seen.add(nm)
-            elif nm in IDLE_NM:
-                idle += v
-                seen.add(nm)
-        if cash or debt:
-            return {"cash": cash, "debt": debt, "idle": idle, "bs_period": f"{y}-{rc}"}
+            key = (r.get("account_id"), (r.get("account_nm") or "").replace(" ", ""), v)
+            if key in seen:
+                continue
+            seen.add(key)
+            if k == "debt" and (r.get("account_nm") or "").replace(" ", "") in ("차입금", "차입금및사채", "차입부채"):
+                debt_total = (debt_total or 0) + v
+                continue
+            tot[k] += v
+        if not tot["debt"] and debt_total:
+            tot["debt"] = debt_total
+        if tot["cash"] or tot["debt"]:
+            return {**tot, "bs_period": f"{y}-{rc}"}
     return {}
 
 
@@ -377,13 +439,24 @@ def _policy_one(corp: str) -> dict:
     recent = [(y, "11014"), (y, "11012"), (y, "11013"), (y - 1, "11011")]   # 3분기 → 반기 → 1분기 → 직전 사업보고서
     out = {}
     # 1) 주식의 총수: 발행주식·자기주식 (보통주)
-    for r in _dart_list("stockTotqySttus.json", corp, recent):
-        if "보통" in (r.get("se") or ""):
-            iss, tre = _amt(r.get("istc_totqy")), _amt(r.get("tesstk_co"))
+    for y, rc in recent:      # 보고서마다 확인 — 처음 자료가 있는 보고서에서 '보통주'(없으면 '합계') 행
+        rows = _dart_list("stockTotqySttus.json", corp, [(y, rc)])
+        pick = [r for r in rows if "보통" in (r.get("se") or "")] or [r for r in rows if "합계" in (r.get("se") or "")]
+        for r in pick:
+            iss = _amt(r.get("istc_totqy"))
+            if not iss:
+                a, b = _amt(r.get("now_to_isu_stock_totqy")), _amt(r.get("now_to_dcrs_stock_totqy"))
+                iss = (a - (b or 0)) if a else None
+            tre = _amt(r.get("tesstk_co"))
             if iss:
                 out["issued"], out["treasury"] = iss, tre or 0.0
                 out["treasury_pct"] = round((tre or 0.0) / iss * 100, 2)
+                break
+        if out.get("issued"):
             break
+        if rows and not DIAG.get("stock"):
+            DIAG["stock"] = True
+            log.warning("DART 주식총수 응답 형식 확인 필요: se=%s, 필드=%s", [r.get("se") for r in rows][:4], sorted(rows[0].keys())[:20])
     # 2) 최대주주 및 특수관계인 지분 (보통주 '계' 행, 없으면 합산)
     rows = [r for r in _dart_list("hyslrSttus.json", corp, recent) if "보통" in (r.get("stock_knd") or "보통")]
     tot = [r for r in rows if (r.get("nm") or "").strip() in ("계", "합계")]
@@ -424,8 +497,11 @@ def policy_info(codes: list[str], cmap: dict) -> dict:
 
     def job(c):
         time.sleep(0.1)
+        if _DOWN["down"]:
+            return c, None
         try:
-            return c, _policy_one(cmap[c])
+            d = _policy_one(cmap[c])
+            return c, (None if _DOWN["down"] else d)   # 도중에 끊겼으면 반쪽 자료를 30일 캐시에 남기지 않음
         except Exception as e:  # noqa: BLE001
             log.warning("DART 정책지표 %s 실패: %s", c, str(e)[:100])
             return c, None
@@ -437,4 +513,59 @@ def policy_info(codes: list[str], cmap: dict) -> dict:
                 got += 1
     write_json(POLICY_CACHE, cache)
     log.info("DART 자사주·최대주주·배당: 갱신 %d / 대상 %d / 보유 %d", got, len(stale), len(cache))
-    return {c: v for c, v in cache.items() if c in set(codes)}
+    out = {}
+    for c, v in cache.items():
+        if c not in set(codes):
+            continue
+        if v.get("v") != POLICY_VER:     # 예전 방식(차입금 0 오류)의 현금·차입금·유휴자산은 쓰지 않음 — 다시 받기 전까지 '자료 없음'
+            v = {k: x for k, x in v.items() if k not in ("cash", "debt", "idle")}
+        out[c] = v
+    return out
+
+
+# ---------------- 업종(표준산업분류 KSIC) — KRX·네이버 업종을 못 받을 때의 대체 업종 ----------------
+INDUTY_CACHE = os.path.join(C.STATE_DIR, "dart_induty.json")
+KSIC2 = {"01": "농림어업", "02": "농림어업", "03": "농림어업", "05": "광업", "06": "광업", "07": "광업", "08": "광업",
+         "10": "음식료", "11": "음식료", "12": "담배", "13": "섬유·의류", "14": "섬유·의류", "15": "섬유·의류", "16": "목재·종이",
+         "17": "목재·종이", "18": "인쇄", "19": "정유", "20": "화학", "21": "제약·바이오", "22": "고무·플라스틱", "23": "비금속광물",
+         "24": "철강·금속", "25": "금속가공", "26": "전자·IT하드웨어", "27": "의료·정밀기기", "28": "전기장비", "29": "기계",
+         "30": "자동차", "31": "조선·운송장비", "32": "가구", "33": "기타제조", "35": "전기·가스", "36": "수도·환경", "37": "수도·환경",
+         "38": "수도·환경", "39": "수도·환경", "41": "건설", "42": "건설", "45": "유통", "46": "유통", "47": "유통", "49": "운송",
+         "50": "운송", "51": "운송", "52": "운송", "55": "호텔·레저", "56": "음식점", "58": "소프트웨어·출판", "59": "미디어·콘텐츠",
+         "60": "미디어·콘텐츠", "61": "통신", "62": "IT서비스", "63": "인터넷·플랫폼", "64": "금융", "65": "보험", "66": "증권·금융서비스",
+         "68": "부동산", "70": "R&D·전문서비스", "71": "R&D·전문서비스", "72": "R&D·전문서비스", "73": "R&D·전문서비스",
+         "74": "사업서비스", "75": "사업서비스", "85": "교육", "86": "헬스케어서비스", "90": "엔터·레저", "91": "엔터·레저"}
+KSIC3 = {"261": "반도체", "262": "전자부품", "263": "IT하드웨어", "264": "통신장비", "265": "가전·영상기기", "271": "의료기기",
+         "282": "2차전지", "301": "자동차", "303": "자동차부품", "311": "조선", "313": "항공·방산", "201": "화학", "202": "화학",
+         "204": "화학", "211": "제약·바이오", "212": "제약·바이오", "213": "제약·바이오", "581": "게임·소프트웨어", "582": "게임·소프트웨어",
+         "641": "은행", "649": "금융", "651": "보험", "652": "보험", "661": "증권", "662": "보험"}
+
+
+def ksic_sector(code: str | None) -> str:
+    c = str(code or "")
+    return KSIC3.get(c[:3]) or KSIC2.get(c[:2]) or ""
+
+
+def induty_map(codes: list[str], cmap: dict) -> dict:
+    """종목코드 → KSIC 업종코드 (DART 기업개황, 한 번 받으면 계속 캐시)."""
+    from concurrent.futures import ThreadPoolExecutor
+    cache = read_json(INDUTY_CACHE, {}) or {}
+    todo = [c for c in codes if c in cmap and c not in cache]
+
+    def job(c):
+        if _DOWN["down"]:
+            return c, None
+        time.sleep(0.05)
+        try:
+            j = session().get(f"{API}/company.json", timeout=20, params={"crtfc_key": KEY(), "corp_code": cmap[c]}).json()
+            return c, j.get("induty_code") if j.get("status") == "000" else None
+        except Exception:  # noqa: BLE001
+            return c, None
+    with ThreadPoolExecutor(4) as ex:
+        for c, ind in ex.map(job, todo):
+            if ind:
+                cache[c] = ind
+    if todo:
+        write_json(INDUTY_CACHE, cache)
+        log.info("DART 업종코드: 새로 %d / 보유 %d", len([c for c in todo if c in cache]), len(cache))
+    return {c: cache[c] for c in codes if c in cache}

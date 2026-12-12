@@ -1,6 +1,7 @@
 """13F 기관 포트폴리오 분석: 분기마다 같은 그룹(헤지펀드 / 장기·주식형) 펀드들이
 함께 산 종목·함께 판 종목, 주목할 변화, 펀드별 상위 보유와 비중 이력을 만든다.
 주식(SH)만 비중 계산, 옵션(풋·콜)은 따로 표시. 13F 는 분기말 후 최대 45일 지연 공시 · 롱 포지션만 공시."""
+import re
 from collections import defaultdict
 
 ADD, TRIM = 0.20, -0.20          # 주식 수 ±20% 이상 변화를 '증가/감소'로
@@ -52,12 +53,66 @@ def _opt_pair(now: dict, prev: dict) -> list[tuple]:
     return out
 
 
+_SUFFIX = re.compile(r"\b(INC|CORP|CORPORATION|CO|COMPANY|LTD|LIMITED|PLC|NEW|HLDGS|HOLDINGS|GROUP|SA|NV|AG|SPA|LLC|LP|THE|CL [A-Z]|CLASS [A-Z])\b")
+
+
+def _norm(n: str) -> str:
+    n = re.sub(r"[^A-Z0-9 ]", " ", (n or "").upper())
+    return re.sub(r"\s+", "", _SUFFIX.sub(" ", n))      # 공백까지 지움: 'EXXON MOBIL' = 'EXXONMOBIL (HOLDINGS)'
+
+
+
+def _merge_issuers(st: dict, names: dict, tick: dict) -> tuple[dict, dict]:
+    """같은 회사가 CUSIP 만 바뀐 경우(지주사 전환 등, 예: 엑손모빌 → ExxonMobil Holdings)나 클래스주(GOOGL·GOOG)가
+    '전량 매도 + 신규 편입'으로 따로 잡히지 않도록 정리한 회사명 기준으로 묶음. 대표 CUSIP 은 티커가 있는 것."""
+    key_of, rep, allc = {}, {}, set()
+    for f in st.values():
+        for q in f.values():
+            allc.update(q.get("eq", {}))
+            allc.update(q.get("opt", {}))
+    n2t = {}
+    for cu in allc:                      # 이름 → 티커 (티커가 알려진 CUSIP 기준) — 옛 CUSIP 도 같은 티커로 모이게
+        n = _norm(names.get(cu, ""))
+        if tick.get(cu) and n:
+            n2t.setdefault(n, tick[cu])
+    for f in st.values():
+        for q in f.values():
+            for cu in list(q.get("eq", {})) + list(q.get("opt", {})):
+                if cu not in key_of:
+                    n = _norm(names.get(cu, ""))
+                    raw = (names.get(cu) or "").upper()
+                    fund_like = re.search(r"\b(ETF|TRUST|TR|FUND|FD|SPDR|ISHARES|INVESCO|PROSHARES|SERIES)\b", raw)
+                    # 회사명 기준 (보통·클래스주·CUSIP 변경을 한 종목으로). ETF·신탁은 같은 운용사 이름을 공유하므로 CUSIP 그대로
+                    k = (tick.get(cu) or cu) if fund_like else (n or tick.get(cu) or cu)
+                    key_of[cu] = k
+                    if k not in rep or (tick.get(cu) and not tick.get(rep[k])):
+                        rep[k] = cu
+    out = {}
+    for fk, f in st.items():
+        out[fk] = {}
+        for p, q in f.items():
+            eq, opt = {}, {}
+            for cu, (v, sh) in (q.get("eq") or {}).items():
+                c2 = rep[key_of[cu]]
+                e = eq.setdefault(c2, [0, 0])
+                e[0] += v
+                e[1] += sh
+            for cu, (pv, cv) in (q.get("opt") or {}).items():
+                c2 = rep[key_of[cu]]
+                o = opt.setdefault(c2, [0, 0])
+                o[0] += pv
+                o[1] += cv
+            out[fk][p] = {**q, "eq": eq, "opt": opt}
+    return out, rep
+
+
 def analyze(data: dict, tick: dict | None = None) -> dict:
     st, names, meta = data.get("state") or {}, data.get("names") or {}, data.get("meta") or {}
+    st, _ = _merge_issuers(st, names, tick or {})
     tick = tick or {}
     nm = lambda cu: names.get(cu, cu)
     tk = lambda cu: tick.get(cu) or ""
-    res = {"groups": {}, "cusips": set()}
+    res = {"groups": {}, "cusips": {}}        # 순서 있는 집합(dict): 화면 위쪽 목록의 CUSIP 부터 티커를 찾도록
     for grp in ("hedge", "longonly"):
         funds = [k for k, m in meta.items() if m.get("group") == grp and st.get(k)]
         periods = sorted({p for k in funds for p in st[k]})
@@ -120,7 +175,7 @@ def analyze(data: dict, tick: dict | None = None) -> dict:
             opt_exit = sorted([r for r in orows if r["put_exit"] or r["call_exit"]],
                               key=lambda r: -(len(r["put_exit"]) + len(r["call_exit"])))[:15]
             for lst in (cbuy, csell, contested, hold_up, hold_dn, big_new, big_exit, w_up, w_dn, opt_put, opt_call, opt_exit):
-                res["cusips"].update(r["cusip"] for r in lst)
+                res["cusips"].update({r["cusip"]: 1 for r in lst})
             quarters[q] = {"n_funds": n_f, "cons_buy": cbuy, "cons_sell": csell, "contested": contested,
                            "holders_up": hold_up, "holders_down": hold_dn,
                            "big_new": sorted(big_new, key=lambda r: -(r["w1"] if grp == "hedge" else r["v1"]))[:25],
@@ -146,8 +201,8 @@ def analyze(data: dict, tick: dict | None = None) -> dict:
             opt = st[k][last].get("opt") or {}
             opts = sorted(opt.items(), key=lambda kv: -(kv[1][0] + kv[1][1]))[:5]
             turnover = sum(abs(x["w1"] - x["w0"]) for x in pair.values()) / 2 if pair else None
-            res["cusips"].update(cu for cu, _ in top)
-            res["cusips"].update(cu for cu, _ in opts)
+            res["cusips"].update({cu: 1 for cu, _ in top})
+            res["cusips"].update({cu: 1 for cu, _ in opts})
             fund_cards.append({"key": k, "label": meta[k]["label"], "edgar_name": meta[k].get("edgar_name"), "period": last,
                                "filed": st[k][last].get("filed"), "periods": ps, "total": tot, "n_pos": len(eq),
                                "top10_w": sum(v[0] for _, v in top) / tot, "turnover": turnover,
@@ -161,7 +216,7 @@ def analyze(data: dict, tick: dict | None = None) -> dict:
         fund_cards.sort(key=lambda f: (f["stale"], -f["total"]))
         res["groups"][grp] = {"periods": sorted(quarters), "quarters": quarters, "funds": fund_cards,
                               "missing": [m["label"] for k, m in meta.items() if m.get("group") == grp and not st.get(k)]}
-    res["cusips"] = sorted(res["cusips"])
+    res["cusips"] = list(res["cusips"])
     return res
 
 

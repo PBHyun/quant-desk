@@ -228,7 +228,12 @@ def _krxapi_day() -> str | None:
         d = now_kst() - timedelta(days=i)
         if d.weekday() >= 5:
             continue
-        if _krxapi("sto/stk_bydd_trd", d.strftime("%Y%m%d")):
+        try:      # 아직 집계 전인 날(당일 아침 등)은 KRX 가 500 오류를 주므로 전 거래일로 넘어감
+            ok = _krxapi("sto/stk_bydd_trd", d.strftime("%Y%m%d"))
+        except Exception as e:  # noqa: BLE001
+            log.info("KRX Open API %s 자료 없음(%s) → 전 거래일 확인", d.strftime("%Y%m%d"), str(e)[:60])
+            ok = False
+        if ok:
             KRXAPI_STATE["day"] = d.strftime("%Y%m%d")
             return KRXAPI_STATE["day"]
     return None
@@ -421,14 +426,14 @@ def _flows_mobile(code: str, size: int = 60) -> list[dict]:
     last_err = None
     for attempt in range(3):
         try:
-            with _MOBILE_LOCK:
+            with _MOBILE_LOCK:      # 요청 '시작' 간격만 맞추고, 응답 대기는 잠금 밖에서 (느린 응답 하나가 전체를 막지 않게)
                 now = time.monotonic()
-                wait = _MOBILE_MIN_INTERVAL - (now - _MOBILE_LAST["t"])
-                if wait > 0:
-                    time.sleep(wait)
-                j = session().get(f"https://m.stock.naver.com/api/stock/{code}/trend", params={"pageSize": size},
-                                  headers={"Referer": "https://m.stock.naver.com/"}, timeout=20).json()
-                _MOBILE_LAST["t"] = time.monotonic()
+                slot = max(now, _MOBILE_LAST["t"] + _MOBILE_MIN_INTERVAL)
+                _MOBILE_LAST["t"] = slot
+            if slot > now:
+                time.sleep(slot - now)
+            j = session().get(f"https://m.stock.naver.com/api/stock/{code}/trend", params={"pageSize": size},
+                              headers={"Referer": "https://m.stock.naver.com/"}, timeout=12).json()
             items = j if isinstance(j, list) else (j.get("result") or j.get("trends") or [])
             if not items:
                 raise ValueError("빈 응답")
@@ -496,13 +501,27 @@ def _krx_build() -> dict:
     return KRXF["data"]
 
 
+def _krx_rows_from(days: dict, ratio: dict, rdate) -> dict:
+    data: dict[str, list] = {}
+    for k in sorted(days, reverse=True):
+        for code, v in days[k].items():
+            fo, ins, fa, ia, pa, ta, sa = (list(v) + [None] * KRX_W)[:KRX_W]
+            data.setdefault(code, []).append([k, fo, ins, ratio.get(code) if k == rdate else None, fa, ia, pa, ta, sa])
+    return data
+
+
 def _krx_build_inner() -> dict:
     from datetime import timedelta
     from util import now_kst, read_json, write_json
-    if not (os.environ.get("KRX_ID") and os.environ.get("KRX_PW")):
-        return {}
     path = os.path.join(C.STATE_DIR, "krx_flows.json")
     st = read_json(path, {}) or {}
+    if not (os.environ.get("KRX_ID") and os.environ.get("KRX_PW")):
+        # 이번 실행에서 KRX 로그인이 안 되어도, 저장소에 있는 기존 KRX 기록(다른 실행·집 PC 수집기)은 그대로 사용
+        # (_krx_rows 가 최근 5일 이내 자료만 쓰므로 오래된 기록은 자동으로 빠짐)
+        if st.get("days"):
+            log.info("KRX 로그인 없이 저장된 KRX 수급 기록 사용 (%d 거래일)", sum(1 for v in st["days"].values() if v))
+            return _krx_rows_from(st["days"], st.get("ratio") or {}, st.get("ratio_date"))
+        return {}
     # {"YYYY-MM-DD": {코드: [외국인 순매수량, 기관 순매수량, 외국인 순매수대금, 기관 순매수대금,
     #                         연기금 순매수대금, 투신 순매수대금, 사모 순매수대금]}}  ({} = 휴장일)
     days = st.get("days", {})
@@ -568,11 +587,7 @@ def _krx_build_inner() -> dict:
     keep = sorted(days)[-130:]
     days = {k: days[k] for k in keep}
     write_json(path, {"updated": now.isoformat(timespec="minutes"), "days": days, "ratio": ratio, "ratio_date": rdate})
-    data: dict[str, list] = {}
-    for k in sorted(days, reverse=True):
-        for code, v in days[k].items():
-            fo, ins, fa, ia, pa, ta, sa = (list(v) + [None] * KRX_W)[:KRX_W]
-            data.setdefault(code, []).append([k, fo, ins, ratio.get(code) if k == rdate else None, fa, ia, pa, ta, sa])
+    data = _krx_rows_from(days, ratio, rdate)
     n_days = sum(1 for v in days.values() if v)
     log.info("KRX 투자자별 수급(일괄): %d 거래일 · %d 종목 (최근 %s)", n_days, len(data), last_day)
     return data

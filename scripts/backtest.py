@@ -47,13 +47,24 @@ def fetch_hist(code: str, cmap: dict) -> dict | None:
     want = [(yr, "11011") for yr in range(y - YEARS_BACK - 3, y)] + \
            [(yr, qc) for yr in range(y - YEARS_BACK - 1, y + 1) for qc, _ in Q_CODES]
     changed = False
+    # 전부 '없음'이면 접속 실패가 '없음'으로 잘못 기록된 것일 수 있음(12/11 저녁 124500) → 주 1회 전체 재시도
+    all_none = bool(h["reports"]) and all(v == "none" for v in h["reports"].values())
     for yr, rc in want:
         k = f"{yr}_{rc}"
         cur = h["reports"].get(k)
         # 확정된 과거 보고서는 다시 받지 않음. '없음'은 최근 2년만 재시도
-        if cur is not None and (cur != "none" or yr < y - 1):
+        if cur is not None and (cur != "none" or (yr < y - 1 and not all_none)):
             continue
-        rows = safe(lambda: DD._report(corp, yr, rc), None, f"DART 과거 {code} {k}")
+        if DD.dart_down():
+            break
+        try:
+            rows = DD._report(corp, yr, rc)
+        except Exception as e:  # noqa: BLE001  접속 실패는 '없음'으로 기록하지 않음(다음 실행에 재시도)
+            if not DD.dart_down():
+                log.warning("DART 과거 %s %s: %s", code, k, str(e)[:120])
+            if isinstance(e, RuntimeError):   # 호출 한도 초과·차단 → 이 종목 중단
+                break
+            continue
         if rows:
             cols = ["thstrm_amount", "frmtrm_amount", "bfefrmtrm_amount"] if rc == "11011" else \
                    ["thstrm_amount", "thstrm_add_amount", "frmtrm_amount", "frmtrm_add_amount"]
