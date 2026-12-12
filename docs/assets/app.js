@@ -255,7 +255,7 @@ function viewScreen() {
   $('#app').innerHTML = `<h2>종목 스크리너</h2>
     <div class="mkt"><div class="grp"><span><span class="mk kr">KR</span>국내</span><div class="seg" id="su1">${ub('KOSPI')}${ub('KOSDAQ')}</div></div>
       <div class="grp"><span><span class="mk us">US</span>미국</span><div class="seg" id="su2">${ub('NDX')}${ub('SPX')}${ub('USX')}</div></div></div>
-    <div class="seg strat-seg" id="ss" style="margin-bottom:12px">${Object.entries(SNAME).map(([k, t]) => { const kro = ['lowpbr', 'flow'].includes(k);
+    <div class="seg strat-seg wrap2" id="ss" style="margin-bottom:12px">${Object.entries(SNAME).map(([k, t]) => { const kro = ['lowpbr', 'flow'].includes(k);
       return `<button data-v="${k}" class="${UI.ss === k ? 'on' : ''}" ${kro && mk === 'US' ? 'disabled title="국내 전용"' : ''}>${t}${kro ? ' <span class="small" style="opacity:.75">국내</span>' : ''}</button>`; }).join('')}</div>
     ${ndxNote}<div id="sbody"></div>`;
   const pick = (key) => e => { const v = e.target.closest('button')?.dataset.v; if (v && !e.target.closest('button').disabled) { UI[key] = v; UI.q = ''; viewScreen(); } };
@@ -360,8 +360,8 @@ function viewFlow() {
     <b>강도</b> = 기간 순매수대금 ÷ 20일 평균 하루 거래대금 (예: +0.50 = 5일 동안 하루 거래대금의 절반만큼 순매수). 강도 상·하위 25종목 중 ±0.05 이상을 '관심'으로 표시합니다.
     매수·매도 신호가 아니라 관찰용입니다 — 순매도가 강해도 그 자체로 매도 근거로 쓰지 않고, 추세·가치 신호와 함께 보세요.</div></details>
     <div class="controls">
-      <div class="seg" id="fside">${[['BUY', '순매수 강도 상위'], ['SELL', '순매도 강도 상위'], ['RUN', '연속 순매수일'], ['ALL', '전체 (강도 절댓값)']].map(([v, t]) => `<button data-v="${v}" class="${UI.fside === v ? 'on' : ''}">${t}</button>`).join('')}</div>
-      ${UI.fside === 'RUN' ? `<div class="seg" id="frun">${[['both', '외인·기관 동반'], ['f', '외국인'], ['i', '기관'], ['p', '연기금']].map(([v, t]) => `<button data-v="${v}" class="${UI.frun === v ? 'on' : ''}">${t}</button>`).join('')}</div>` : ''}
+      <div class="seg wrap2" id="fside">${[['BUY', '순매수 강도 상위'], ['SELL', '순매도 강도 상위'], ['RUN', '연속 순매수일'], ['ALL', '전체 (강도 절댓값)']].map(([v, t]) => `<button data-v="${v}" class="${UI.fside === v ? 'on' : ''}">${t}</button>`).join('')}</div>
+      ${UI.fside === 'RUN' ? `<div class="seg wrap2" id="frun">${[['both', '외인·기관 동반'], ['f', '외국인'], ['i', '기관'], ['p', '연기금']].map(([v, t]) => `<button data-v="${v}" class="${UI.frun === v ? 'on' : ''}">${t}</button>`).join('')}</div>` : ''}
       <div class="seg" id="fper">${[['5', '5일'], ['20', '20일']].map(([v, t]) => `<button data-v="${v}" class="${UI.fper === v ? 'on' : ''}">${t}</button>`).join('')}</div>
       <div class="seg" id="cap">${['ALL', '대형', '중형', '소형'].map(x => `<button data-v="${x}" class="${UI.cap === x ? 'on' : ''}" title="${x === '대형' ? '10조 이상' : x === '중형' ? '1조 이상' : x === '소형' ? '1조 미만' : ''}">${x === 'ALL' ? '전체 시총' : x}</button>`).join('')}</div>
       <label class="small"><input type="checkbox" id="fonly" ${UI.fonly ? 'checked' : ''}> 관심 종목만</label>
@@ -388,12 +388,12 @@ function renderFlow(rows0) {
   const pk = P === '5' ? '_val5' : '_val20', hasSub = rows.some(r => isNum(r['p' + pk]));
   const tagCls = s => s === '순매수 관심' ? 'up" style="color:var(--up);border-color:var(--up)' : s === '순매도 관심' ? 'down" style="color:var(--down);border-color:var(--down)' : 'dim';
   const runs = r => [['동반', r.both_run], ['외인', r.f_run], ['기관', r.i_run], ...(hasSub ? [['연기금', r.p_run]] : [])].map(([n, v]) => `${n} ${runTxt(v)}`).join(' · ');
-  $('#tbl').innerHTML = `<div class="tablewrap"><table><thead><tr><th class="l">종목</th><th>현재가</th><th class="l">상태</th><th>${P}일 강도</th>
-    <th class="l">순매수 ${P}일 <span class="dim small">외국인 / 기관</span></th>${hasSub ? `<th class="l hm">기관 세부 ${P}일</th>` : ''}<th class="l hm">연속 순매수일 <span class="dim small">(+매수 −매도)</span></th><th class="hm">외인보유율</th><th class="l hm">메모</th></tr></thead><tbody>
+  $('#tbl').innerHTML = `<div class="tablewrap"><table><thead><tr><th class="l">종목</th><th>현재가</th><th class="l hm">상태</th><th>${P}일 강도</th>
+    <th class="l">순매수 ${P}일 <span class="dim small hm">외국인 / 기관</span></th>${hasSub ? `<th class="l hm">기관 세부 ${P}일</th>` : ''}<th class="l hm">연속 순매수일 <span class="dim small">(+매수 −매도)</span></th><th class="hm">외인보유율</th><th class="l hm">메모</th></tr></thead><tbody>
     ${rows.map(r => `<tr onclick="detail('flow','KR','${r.code}')">
       <td class="l name"><b>${esc(r.name)}</b><small>${r.code} · ${esc(r.sector || r.exchange)}${r.mcap ? ` · ${capBucket(r)} ${capTxt(r)}` : ''}</small></td>
-      <td class="num">${price(r.price, 'KR')}<br><span class="small ${cls(r.chg1d)}">${pct(r.chg1d)}</span> <span class="small dim">5일 <span class="${cls(r.chg5)}">${pct(r.chg5)}</span></span></td>
-      <td class="l"><span class="tag ${tagCls(r.signal)}">${esc(r.signal)}</span></td>
+      <td class="num">${price(r.price, 'KR')}<br><span class="small ${cls(r.chg1d)}">${pct(r.chg1d)}</span> <span class="small dim hm">5일 <span class="${cls(r.chg5)}">${pct(r.chg5)}</span></span></td>
+      <td class="l hm"><span class="tag ${tagCls(r.signal)}">${esc(r.signal)}</span></td>
       <td class="num"><b class="${cls(r[ik])}">${sgn(r[ik], 2)}</b><br>${bar(Math.min(100, Math.abs(r[ik]) * 100), r[ik] >= 0 ? 'var(--up)' : 'var(--down)')}</td>
       <td class="l num" style="white-space:nowrap">외 ${eok(r[fk])}<br>기 ${eok(r[nk])}</td>
       ${hasSub ? `<td class="l num hm small" style="white-space:nowrap">연기금 ${eok(r['p' + pk])}<br>투신 ${eok(r['t' + pk])} · 사모 ${eok(r['s' + pk])}</td>` : ''}

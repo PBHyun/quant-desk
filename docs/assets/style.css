@@ -182,3 +182,11 @@ details.sec:not([open])>summary::before{transform:rotate(-90deg)}
 .pager{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:10px}.pager>button{background:var(--panel2);color:var(--text);border:1px solid var(--line);border-radius:8px;padding:6px 12px;font:inherit;font-weight:600;cursor:pointer}.pager>button:disabled{opacity:.35;cursor:default}.pager .seg{flex-wrap:wrap}
 details.subsec{margin-top:12px;border:1px solid var(--line);border-radius:var(--radius);background:var(--panel);padding:0 12px}details.subsec>summary{cursor:pointer;padding:12px 0;font-weight:700;font-size:15px;list-style:none}details.subsec>summary::-webkit-details-marker{display:none}
 details.subsec>summary::before{content:"▸ ";color:var(--sub)}details.subsec[open]>summary::before{content:"▾ "}details.subsec[open]{padding-bottom:12px}
+/* 12/13 휴대폰: 넘치던 버튼 줄은 2열 격자로, 수급표 종목명 폭 확보 */
+@media (max-width:700px){
+  .seg.wrap2{display:grid;grid-template-columns:1fr 1fr;width:100%;max-width:100%;overflow:visible}
+  .seg.wrap2 button{white-space:normal;line-height:1.3}
+  .seg.wrap2 button:nth-child(n+3){border-top:1px solid var(--line)}
+  .seg.wrap2 button:nth-child(odd){border-right:1px solid var(--line)}
+  td.name{min-width:96px}
+}
