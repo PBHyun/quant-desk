@@ -677,15 +677,9 @@ def build():
         lpt = safe(lambda: lowpbr_track(out["lowpbr"], ctxs, d["macro_raw"], t0), None, "저PBR 추적")
         if lpt:
             write_json(os.path.join(C.DATA_DIR, "lowpbr_track.json"), lpt)
+    # (12/13) 시장별 상위 160 종목만 내보내던 제한 제거 → 전 종목 (화면에서 100개씩 페이지로 나눠 표시)
     for k in ("trend", "value"):
-        rows = sorted(out[k], key=lambda r: -r["buy"])
-        keep = []
-        for mk in ("KR", "US"):
-            m = [r for r in rows if r["market"] == mk]
-            top_buy = m[:120]
-            top_sell = sorted([r for r in m if r not in top_buy], key=lambda r: -r["sell"])[:40]
-            keep += top_buy + top_sell
-        out[k] = keep
+        out[k] = sorted(out[k], key=lambda r: -r["buy"])
     write_json(os.path.join(C.DATA_DIR, "strategies.json"),
                {**out, "cuts": {f"{k}_{mk}": cuts.get(f"{k}_{mk}") for k, mk in (("trend", "KR"), ("trend", "US"))},
                 "variants": {mk: (st_sig.get("variants") or {}).get(f"trend_{mk}") for mk in ("KR", "US")}, "market_ok": mkt_ok})
