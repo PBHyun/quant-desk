@@ -221,9 +221,11 @@ def inst13():
     names = {f"C{i:08d}": t for i, t in enumerate(tick)}
     periods = ["2025-12-31", "2026-03-31", "2026-06-30", "2026-09-30"]
     st, meta = {}, {}
-    for grp, funds in (("hedge", ["pershing", "thirdpoint", "tiger", "coatue"]), ("longonly", ["berkshire", "fmr", "dodgecox", "akre"])):
+    import config as C
+    for grp, funds in (("guru", ["berkshire", "pershing", "baupost", "duquesne"]), ("hedge", ["tiger", "coatue", "viking", "d1"]),
+                       ("longonly", ["fmr", "dodgecox", "akre", "fundsmith"])):
         for k in funds:
-            meta[k] = {"group": grp, "label": k.title(), "cik": "0", "edgar_name": k.upper()}
+            meta[k] = {"group": grp, "label": (C.INST_13F[grp].get(k) or (0, k.title()))[1], "cik": "0", "edgar_name": k.upper()}
             hold = {cu: [rnd.uniform(1e8, 5e9), rnd.uniform(1e5, 1e7)] for cu in rnd.sample(list(names), 12)}
             st[k] = {}
             for p in periods:
@@ -239,3 +241,52 @@ def inst13():
                 st[k][p] = {"acc": p, "filed": p, "eq": {c: list(v) for c, v in hold.items()},
                             "opt": {rnd.choice(list(names)): [rnd.uniform(0, 5e8), rnd.uniform(0, 5e8)]}}
     return {"state": st, "names": {c: n + " INC" for c, n in names.items()}, "meta": meta, "_tick": names}
+
+
+def flows():
+    """데모: 자금흐름 지도 합성 자료 (실제 수치 아님)."""
+    import random
+    import data_flows as F
+    rnd = random.Random(7)
+    today = pd.Timestamp.today().normalize()
+    weeks = [(today - pd.Timedelta(weeks=i)).strftime("%Y-%m-%d") for i in range(25, -1, -1)]
+    drift = {"us_eq": -2e9, "dm_eq": 3e8, "em_eq": -6e8, "kr_eq": -1.5e8, "hy": -4e8, "ig": 8e8, "ust_long": 6e8,
+             "cash": 2.5e9, "gold": 9e8, "cmdty": 5e7, "infra": 4e7, "btc": -3e8}
+    aum = {"us_eq": 2.1e12, "dm_eq": 2.6e11, "em_eq": 1.7e11, "kr_eq": 4.5e9, "hy": 3e10, "ig": 3.6e11, "ust_long": 6e10,
+           "cash": 1.1e11, "gold": 1.6e11, "cmdty": 1.5e9, "infra": 9e9, "btc": 7e10}
+    buckets = []
+    for key, name, ts, kind in F.ETF_BUCKETS:
+        wk = [(d, round((drift[key] + rnd.gauss(0, abs(drift[key]) * 1.2)) / 1e6, 1)) for d in weeks]
+        f = [v * 1e6 for _, v in wk]
+        buckets.append({"key": key, "name": name, "kind": kind, "tickers": ts, "ok": True, "aum": aum[key], "f1w": f[-1],
+                        "f4w": sum(f[-4:]), "f13w": sum(f[-13:]), "pct4w": sum(f[-4:]) / aum[key], "weekly": wk, "src": "DEMO"})
+    tot = [7800.0]
+    for _ in weeks[1:]:
+        tot.append(tot[-1] + rnd.gauss(12, 25))
+    chg = [None] + [b - a for a, b in zip(tot, tot[1:])]
+    comb_rows = {k: [round(rnd.gauss(m, abs(m) + 5000)) for _ in weeks[-8:]] for k, m in
+                 (("Equity", -6000), ("Domestic", -8000), ("World", 2000), ("Bond", 4000), ("Taxable", 3500), ("Commodity", 300), ("Hybrid", -2000), ("Total", -3000))}
+    ic = {"combined": {"dates": weeks[-8:], "rows": comb_rows},
+          "mmf": {"dates": weeks, "total": tot, "retail": [t * 0.39 for t in tot], "inst": [t * 0.61 for t in tot], "chg": chg}, "errors": []}
+    rows = []
+    for k, name, _, _ in F.CFTC_MKTS:
+        s = np.cumsum([rnd.gauss(0, 15000) for _ in range(52)]) + rnd.gauss(0, 80000)
+        ds = [(today - pd.Timedelta(weeks=51 - i)).strftime("%Y-%m-%d") for i in range(52)]
+        rows.append({"key": k, "name": name, "asof": ds[-1], "net": float(s[-1]), "chg1w": float(s[-1] - s[-2]), "chg4w": float(s[-1] - s[-5]),
+                     "pct52": float((s[:-1] < s[-1]).mean() * 100), "net_oi": float(s[-1] / 2e6), "am_net": float(-s[-1] * 1.5),
+                     "am_chg1w": float(rnd.gauss(0, 10000)), "series": [[d, float(v)] for d, v in zip(ds, s)]})
+    etf = {"asof": today.strftime("%Y-%m-%d"), "buckets": buckets, "tickers": [], "n_ok": 24, "n": 24}
+    cf = {"rows": rows, "error": None}
+    kd = pd.bdate_range(end=today, periods=260)
+    dep = 8.0e13 + np.cumsum([rnd.gauss(4e10, 4e11) for _ in kd])
+    loan = 2.6e13 + np.cumsum([rnd.gauss(3e10, 1.2e11) for _ in kd])
+    kr = {"deposit": {"asof": kd[-1].strftime("%Y-%m-%d"), "now": float(dep[-1]), "chg5": float(dep[-1] - dep[-6]), "chg20": float(dep[-1] - dep[-21]),
+                      "vs_median": float(dep[-1] / np.median(dep[:-1]) - 1), "series": [[d.strftime("%Y-%m-%d"), round(float(v) / 1e12, 2)] for d, v in zip(kd, dep)]},
+          "credit": {"asof": kd[-1].strftime("%Y-%m-%d"), "now": float(loan[-1]), "chg20_pct": float(loan[-1] / loan[-21] - 1), "chg5_pct": float(loan[-1] / loan[-6] - 1),
+                     "series": [[d.strftime("%Y-%m-%d"), round(float(v) / 1e12, 2)] for d, v in zip(kd, loan)]},
+          "forced": {"asof": kd[-1].strftime("%Y-%m-%d"), "pct": 0.8, "pct_avg20": 0.6}, "rp": {"now": 7.4e13, "chg20": 1.2e12}, "errors": [],
+          "funds": {"asof": kd[-1].strftime("%Y-%m-%d"), "rows": [{"ctg": c, "name": n, "now": v, "chg5": v * rnd.gauss(0, .01), "chg20": v * g, "chg60": v * g * 2.2, "series": []}
+                                                                   for c, n, v, g in (("단기금융", "MMF(단기금융)", 2.1e14, .06), ("채권형", "채권형", 1.6e14, .01),
+                                                                                      ("주식형", "주식형", 1.2e14, -.02), ("특별자산", "특별자산(인프라 등)", 1.4e14, .015), ("합계", "전체", 1.2e15, .02))]},
+          "cma": {"asof": kd[-1].strftime("%Y-%m-%d"), "now": 9.6e13, "chg20": 2.1e12, "chg5": 4e11, "series": []}}
+    return {"etf": etf, "ici": ic, "cftc": cf, "kr": kr, "signals": F.signals(etf, ic, cf, kr), "notes": "DEMO 합성 자료 (실제 수치 아님)"}

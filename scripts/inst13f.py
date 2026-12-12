@@ -4,9 +4,11 @@
 import re
 from collections import defaultdict
 
+import config as C
+
 ADD, TRIM = 0.20, -0.20          # 주식 수 ±20% 이상 변화를 '증가/감소'로
-NOTABLE_W = {"hedge": 0.02}      # 헤지펀드: 신규·청산을 '주목'으로 볼 최소 비중
-DELTA_W = {"hedge": 0.03}        # 헤지펀드: 비중 급증·급감 기준(%p)
+NOTABLE_W = {"guru": 0.02, "hedge": 0.02}      # 헤지펀드: 신규·청산을 '주목'으로 볼 최소 비중
+DELTA_W = {"guru": 0.03, "hedge": 0.03}        # 헤지펀드: 비중 급증·급감 기준(%p)
 NOTABLE_USD = 5e8                # 장기·주식형(수천 종목 보유): 비중 대신 금액 — 신규·청산·증감 $5억 이상
 
 
@@ -113,7 +115,7 @@ def analyze(data: dict, tick: dict | None = None) -> dict:
     nm = lambda cu: names.get(cu, cu)
     tk = lambda cu: tick.get(cu) or ""
     res = {"groups": {}, "cusips": {}}        # 순서 있는 집합(dict): 화면 위쪽 목록의 CUSIP 부터 티커를 찾도록
-    for grp in ("hedge", "longonly"):
+    for grp in ("guru", "hedge", "longonly"):
         funds = [k for k, m in meta.items() if m.get("group") == grp and st.get(k)]
         periods = sorted({p for k in funds for p in st[k]})
         quarters, fund_cards = {}, []
@@ -150,7 +152,7 @@ def analyze(data: dict, tick: dict | None = None) -> dict:
                         a["dv_sell"] += min(x["dv"], 0)
                     row = {"fund": lab, "cusip": cu, "name": nm(cu), "ticker": tk(cu), "w1": x["w1"], "w0": x["w0"], "act": x["act"],
                            "v1": x["v1"], "v0": x["v0"], "dv": x["dv"]}
-                    if grp == "hedge":
+                    if grp != "longonly":
                         if x["act"] == "신규" and x["w1"] >= NOTABLE_W[grp]: big_new.append(row)
                         if x["act"] == "청산" and x["w0"] >= NOTABLE_W[grp]: big_exit.append(row)
                         if x["w1"] - x["w0"] >= DELTA_W[grp] and x["act"] != "신규": w_up.append(row)
@@ -178,10 +180,10 @@ def analyze(data: dict, tick: dict | None = None) -> dict:
                 res["cusips"].update({r["cusip"]: 1 for r in lst})
             quarters[q] = {"n_funds": n_f, "cons_buy": cbuy, "cons_sell": csell, "contested": contested,
                            "holders_up": hold_up, "holders_down": hold_dn,
-                           "big_new": sorted(big_new, key=lambda r: -(r["w1"] if grp == "hedge" else r["v1"]))[:25],
-                           "big_exit": sorted(big_exit, key=lambda r: -(r["w0"] if grp == "hedge" else r["v0"]))[:25],
-                           "w_up": sorted(w_up, key=lambda r: -((r["w1"] - r["w0"]) if grp == "hedge" else r["dv"]))[:25],
-                           "w_dn": sorted(w_dn, key=lambda r: ((r["w1"] - r["w0"]) if grp == "hedge" else r["dv"]))[:25],
+                           "big_new": sorted(big_new, key=lambda r: -(r["w1"] if grp != "longonly" else r["v1"]))[:25],
+                           "big_exit": sorted(big_exit, key=lambda r: -(r["w0"] if grp != "longonly" else r["v0"]))[:25],
+                           "w_up": sorted(w_up, key=lambda r: -((r["w1"] - r["w0"]) if grp != "longonly" else r["dv"]))[:25],
+                           "w_dn": sorted(w_dn, key=lambda r: ((r["w1"] - r["w0"]) if grp != "longonly" else r["dv"]))[:25],
                            "opt_put": opt_put, "opt_call": opt_call, "opt_exit": opt_exit}
         for k in funds:
             ps = sorted(st[k])
@@ -204,6 +206,7 @@ def analyze(data: dict, tick: dict | None = None) -> dict:
             res["cusips"].update({cu: 1 for cu, _ in top})
             res["cusips"].update({cu: 1 for cu, _ in opts})
             fund_cards.append({"key": k, "label": meta[k]["label"], "edgar_name": meta[k].get("edgar_name"), "period": last,
+                               "profile": list(C.GURU_PROFILE.get(k) or []) or None,
                                "filed": st[k][last].get("filed"), "periods": ps, "total": tot, "n_pos": len(eq),
                                "top10_w": sum(v[0] for _, v in top) / tot, "turnover": turnover,
                                "top": [{"cusip": cu, "name": nm(cu), "ticker": tk(cu), "w": v[0] / tot, "value": v[0],
@@ -222,7 +225,7 @@ def analyze(data: dict, tick: dict | None = None) -> dict:
 
 def ticker_tags(res: dict) -> dict:
     """최신 분기 '함께 산·판' 결과를 티커별 태그로: {티커: ['13F 헤지펀드 3곳 매수', ...]} (2곳 이상만)."""
-    lab = {"hedge": "헤지펀드", "longonly": "운용사"}
+    lab = {"guru": "거장 펀드", "hedge": "헤지펀드", "longonly": "운용사"}
     out = {}
     for grp, g in (res.get("groups") or {}).items():
         if not g.get("periods"):

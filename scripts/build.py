@@ -413,7 +413,7 @@ def collect():
     mark("미국 유니버스·일봉")
     us_fund = data_us.fundamentals(list(us_px.keys()))
     mark("미국 펀더멘털")
-    f13 = safe(data_13f.collect, {}, "13F")
+    f13 = {}   # (12/12) 투자거장 13F 는 13F 거장·기관 탭(inst13)으로 통합
     inst13 = safe(data_13f.collect_inst, {}, "13F 기관") or {}
     mark("13F")
     etf = data_us.prices(["SPY", "TLT", "IEF", "GLD", "DBC", "VOO", "VTI", "VXUS", "BND"])
@@ -664,7 +664,7 @@ def build():
                 tick = d["inst13"].get("_tick") or {}
             ires = inst13f.fill_tickers(ires, tick or {})
             ires.update(generated=now_kst().strftime("%Y-%m-%d %H:%M"),
-                        labels={"hedge": "헤지펀드 (집중형)", "longonly": "장기·주식형 운용사"})
+                        labels=C.INST_13F_LABELS)
             i_tags = inst13f.ticker_tags(ires)
             for k in ("trend", "value"):
                 for r in out[k]:
@@ -705,14 +705,17 @@ def build():
     qtr_of = {("KR", c): safe(lambda h=h: data_dart.quarters_from_hist(h), [], f"분기 {c}") for c, h in (dart_h or {}).items()}
     for (mk, c), q in (d.get("fin_q") or {}).items():
         qtr_of[(mk, c)] = q
-    # 투자거장 실제 13F 보유 (규칙으로 흉내 낸 '버핏 직원'의 판단과 실제 포트폴리오를 구분해 보여주기 위함)
+    # 거장 펀드 실제 13F 보유 (규칙으로 흉내 낸 '버핏 직원'의 판단과 실제 포트폴리오를 구분해 보여주기 위함)
     f13_of = {}
-    for gk, g in (d["f13"] or {}).items():
-        for h in g.get("holdings", []):
-            if h.get("ticker") and h.get("action") != "청산":
-                f13_of.setdefault(h["ticker"], []).append({"guru": gk, "person": g.get("person"), "firm": g.get("firm"),
-                                                           "weight": h.get("weight"), "action": h.get("action"),
-                                                           "share_chg": h.get("share_chg"), "period": g.get("period")})
+    for f in (((ires or {}).get("groups") or {}).get("guru") or {}).get("funds", []):
+        if f.get("stale"):
+            continue
+        prof = f.get("profile") or [f.get("label", "")]
+        for h in f.get("top", []):
+            if h.get("ticker") and h.get("act") != "청산":
+                f13_of.setdefault(h["ticker"], []).append({"guru": f["key"], "person": prof[0], "firm": f.get("label", "").split(" (")[0],
+                                                           "weight": h.get("w"), "action": h.get("act"), "share_chg": None,
+                                                           "period": f.get("period")})
     for c in ctxs:
         periods = d["fin"].get((c["market"], c["code"]))
         agents, snap = committee.evaluate(periods, c["price"], c["market"],
@@ -871,15 +874,12 @@ def build():
             sec_perf.setdefault(c["sector"], []).append(c["r3m"])
     sec_rank = sorted(((s, float(np.median(v))) for s, v in sec_perf.items() if len(v) >= 3), key=lambda x: -x[1])
     top_secs = [s for s, _ in sec_rank[:3]]
-    screens = {k: [] for k in ("buffett", "lynch", "oneil", "marks", "druckenmiller")}
+    screens = {k: [] for k in ("lynch", "oneil")}   # (12/12) 13F 가 없는 거장만 원칙 스크린으로
     for c in ctxs:
         f = c["fund"]
         fv = value.fair_value(c["price"], f.get("pbr"), f.get("roe"), c["market"])
         up = fv / c["price"] - 1 if fv == fv else np.nan
-        for k, fn in (("buffett", lambda: gurus.buffett(c, up)), ("lynch", lambda: gurus.lynch(c)),
-                      ("oneil", lambda: gurus.oneil(c, reg_of[c["market"]]["score"])),
-                      ("marks", lambda: gurus.marks(c, med_per[c["market"]])),
-                      ("druckenmiller", lambda: gurus.druckenmiller(c, top_secs))):
+        for k, fn in (("lynch", lambda: gurus.lynch(c)), ("oneil", lambda: gurus.oneil(c, reg_of[c["market"]]["score"]))):
             r = safe(fn, None, f"guru {k} {c['code']}")
             if r:
                 screens[k].append(r)
@@ -893,21 +893,59 @@ def build():
                        "total": sum(1 for x in r["agents"][k]["checks"] if x["ok"] is not None),
                        "checks": [{"label": x["label"], "ok": x["ok"]} for x in r["agents"][k]["checks"]],
                        "reason": " / ".join(r["agents"][k]["reasons"][:2])} for r in picks[:60]]
-    # 13F 보유종목에 현재 점수 붙이기
-    tmap = {(r["market"], r["code"]): r for r in out["trend"]}
-    vmap = {(r["market"], r["code"]): r for r in out["value"]}
-    for g in (d["f13"] or {}).values():
-        for h in g.get("holdings", []):
-            key = ("US", h.get("ticker") or "")
-            h["trend_buy"] = (tmap.get(key) or {}).get("buy")
-            h["value_buy"] = (vmap.get(key) or {}).get("buy")
-            h["in_universe"] = key in by_key
-            h["price"] = by_key[key]["price"] if key in by_key else None
     if ires:
         write_json(os.path.join(C.DATA_DIR, "inst13f.json"), ires)
+    # ---------- 국내 시장 외국인·기관 수급 합산 (수급 탭 종목들의 일별 자료를 시장·업종 단위로 묶음) ----------
+    def kr_market_flow():
+        rows, fr_now, fr_old, w_sum = [], 0.0, 0.0, 0.0
+        by_sec = {}
+        for c in ctxs:
+            if c["market"] != "KR" or c.get("flows") is None or not len(c["flows"]):
+                continue
+            fl, px = c["flows"], c["df"]["close"]
+            mcap = c["fund"].get("mcap")
+            fr = fl["foreign_ratio"].dropna() if "foreign_ratio" in fl else pd.Series(dtype=float)
+            if mcap and mcap == mcap and len(fr) >= 20:
+                fr_now += fr.iloc[-1] * mcap
+                fr_old += fr.iloc[-20] * mcap
+                w_sum += mcap
+            def amt(col_amt, col_qty):
+                if col_amt in fl and fl[col_amt].notna().tail(20).sum() >= 10:
+                    return fl[col_amt].fillna(0)
+                if col_qty in fl:
+                    return (fl[col_qty].fillna(0) * px.reindex(fl.index).ffill()).fillna(0)
+                return None
+            fa, ia = amt("foreign_amt", "foreign"), amt("inst_amt", "inst")
+            if fa is None:
+                continue
+            r = {"f5": float(fa.tail(5).sum()), "f20": float(fa.tail(20).sum()),
+                 "i5": float(ia.tail(5).sum()) if ia is not None else 0.0, "i20": float(ia.tail(20).sum()) if ia is not None else 0.0}
+            rows.append(r)
+            sec = c.get("sector") or "기타"
+            b = by_sec.setdefault(sec, {"sector": sec, "f20": 0.0, "i20": 0.0, "n": 0, "mcap": 0.0})
+            b["f20"] += r["f20"]; b["i20"] += r["i20"]; b["n"] += 1; b["mcap"] += mcap if mcap and mcap == mcap else 0
+        if not rows:
+            return {}
+        secs = sorted((b for b in by_sec.values() if b["n"] >= 2), key=lambda b: -(b["f20"] + b["i20"]))
+        return {"n": len(rows), "f5": sum(r["f5"] for r in rows), "f20": sum(r["f20"] for r in rows),
+                "i5": sum(r["i5"] for r in rows), "i20": sum(r["i20"] for r in rows),
+                "fr_now": fr_now / w_sum if w_sum else None, "fr_chg20": (fr_now - fr_old) / w_sum if w_sum else None,
+                "sec_in": [b for b in secs if b["f20"] + b["i20"] > 0][:6], "sec_out": [b for b in reversed(secs) if b["f20"] + b["i20"] < 0][:6]}
+    kr_mkt = safe(kr_market_flow, {}, "국내 수급 합산") or {}
+
+    principle = ("graham", "munger", "lynch", "oneil")
     write_json(os.path.join(C.DATA_DIR, "gurus.json"), {
-        "info": gurus.GURU_INFO, "f13": d["f13"], "screens": screens, "top_sectors": sec_rank[:6],
-        "all_weather": gurus.all_weather(d["etf"], quad), "bogle": gurus.bogle_table(d["etf"]),
+        "info": {k: gurus.GURU_INFO[k] for k in principle if k in gurus.GURU_INFO}, "order": list(principle), "screens": screens})
+    # ---------- 요약 페이지: 자금흐름 지도 + 레짐 보조지표(달리오 4분면·올웨더·보글·막스 진자·유동성) ----------
+    if d["mode"] == "LIVE":
+        import data_flows
+        flows = safe(data_flows.collect, {}, "자금흐름") or {}
+    else:
+        import synthetic as S
+        flows = S.flows()
+    write_json(os.path.join(C.DATA_DIR, "summary.json"), {
+        "generated": now_kst().strftime("%Y-%m-%d %H:%M"), "flows": flows, "kr_market": kr_mkt,
+        "all_weather": gurus.all_weather(d["etf"], quad), "bogle": gurus.bogle_table(d["etf"]), "top_sectors": sec_rank[:6],
         "dalio": quad, "pendulum": pend, "liquidity": liq, "regime": {"KR": kr_reg["score"], "US": us_reg["score"]}})
 
     # ---------- 차트 데이터 ----------

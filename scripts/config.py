@@ -82,37 +82,36 @@ RISK_PER_TRADE = 0.01        # 화면 기본값: 1회 매매 리스크 1%
 
 # ---------------- 13F (SEC EDGAR) ----------------
 SEC_USER_AGENT = os.environ.get("SEC_USER_AGENT") or "QuantDesk research quantdesk.research@gmail.com"   # 빈 값 Secret 대비
-GURU_13F = {
-    # key: (CIK, 운용사, 인물)  ※ CIK 는 EDGAR 에서 한 번 확인 권장
-    "buffett": ("0001067983", "Berkshire Hathaway", "워렌 버핏"),
-    "marks": ("0000949509", "Oaktree Capital Management", "하워드 막스"),
-    "druckenmiller": ("0001536411", "Duquesne Family Office", "스탠리 드러켄밀러"),
-    "dalio": ("0001350694", "Bridgewater Associates", "레이 달리오"),
-}
+# (12/12) 투자거장 탭을 13F 탭에 합침: 살아서 13F 를 내는 거장은 아래 INST_13F["guru"] 로 옮기고, 이 목록은 쓰지 않음
+GURU_13F = {}
 
 # ---------------- 13F 기관 포트폴리오 탭 (멀티매니저·인덱스 운용사 제외, 집중형 위주) ----------------
 # key: (CIK, 표시 이름, 이름 확인용 키워드)  ※ CIK 가 틀리면 실행 시 EDGAR 회사 검색으로 다시 찾음(state/inst13f_cik.json)
 INST_13F = {
-    "hedge": {
+    # 거장 펀드: 인물이 직접 운용하는 집중형 (13F 로 거장 본인의 실제 포트폴리오를 봄)
+    "guru": {
+        "berkshire": ("0001067983", "Berkshire Hathaway (워렌 버핏)", "BERKSHIRE HATHAWAY"),
+        "duquesne": ("0001536411", "Duquesne (스탠리 드러켄밀러)", "DUQUESNE FAMILY"),
         "pershing": ("0001336528", "Pershing Square (빌 애크먼)", "PERSHING SQUARE"),
-        "thirdpoint": ("0001040273", "Third Point (댄 로브)", "THIRD POINT"),
         "baupost": ("0001061768", "Baupost (세스 클라만)", "BAUPOST"),
         "appaloosa": ("0001656456", "Appaloosa (데이비드 테퍼)", "APPALOOSA"),
+        "thirdpoint": ("0001040273", "Third Point (댄 로브)", "THIRD POINT"),
+        "greenlight": ("0001489933", "Greenlight (데이비드 아인혼)", "DME CAPITAL"),   # 13F 는 DME Capital Management 명의로 제출
+        "elliott": ("0001791786", "Elliott (폴 싱어)", "ELLIOTT INVESTMENT"),
+        "trian": ("0001345471", "Trian (넬슨 펠츠)", "TRIAN"),
+    },
+    # 기타 헤지펀드: 팀 운용 집중형 (멀티매니저 제외)
+    "hedge": {
         "tiger": ("0001167483", "Tiger Global", "TIGER GLOBAL"),
         "coatue": ("0001135730", "Coatue", "COATUE"),
         "viking": ("0001103804", "Viking Global", "VIKING GLOBAL"),
         "lonepine": ("0001061165", "Lone Pine", "LONE PINE"),
-        "elliott": ("0001791786", "Elliott (폴 싱어)", "ELLIOTT INVESTMENT"),
-        "soros": ("0001029160", "Soros Fund", "SOROS FUND"),
-        "duquesne": ("0001536411", "Duquesne (드러켄밀러)", "DUQUESNE FAMILY"),
-        "greenlight": ("0001489933", "Greenlight (데이비드 아인혼)", "DME CAPITAL"),   # 13F 는 DME Capital Management 명의로 제출
-        "valueact": ("0001418814", "ValueAct", "VALUEACT"),
-        "trian": ("0001345471", "Trian (넬슨 펠츠)", "TRIAN"),
         "d1": ("0001747057", "D1 Capital", "D1 CAPITAL"),
         "altimeter": ("0001541617", "Altimeter", "ALTIMETER"),
+        "valueact": ("0001418814", "ValueAct", "VALUEACT"),
+        "soros": ("0001029160", "Soros Fund", "SOROS FUND"),
     },
     "longonly": {
-        "berkshire": ("0001067983", "Berkshire Hathaway", "BERKSHIRE HATHAWAY"),
         "fmr": ("0000315066", "Fidelity (FMR)", "FMR"),
         "capital_gi": ("0001422848", "Capital Research Global Investors", "CAPITAL RESEARCH"),
         "capital_wi": ("0001422849", "Capital World Investors", "CAPITAL WORLD"),
@@ -125,6 +124,19 @@ INST_13F = {
         "fundsmith": ("0001569205", "Fundsmith (테리 스미스)", "FUNDSMITH"),
         "akre": ("0001112520", "Akre Capital", "AKRE CAPITAL"),
     },
+}
+INST_13F_LABELS = {"guru": "거장 펀드", "hedge": "기타 헤지펀드", "longonly": "장기 주식형 운용사"}
+# 거장 한 줄 소개 (화면 표시용, 운용 스타일 요약)
+GURU_PROFILE = {
+    "berkshire": ("워렌 버핏", "해자 있는 우량기업을 적정가에 사서 오래 보유", "2026년부터 CEO는 그렉 에이블, 버핏은 회장 — 13F는 버크셔 운용팀 전체의 판단"),
+    "duquesne": ("스탠리 드러켄밀러", "유동성·금리 흐름을 보고 주도 섹터에 크게 집중, 틀리면 빠르게 정리", "패밀리오피스라 회전율이 높음"),
+    "pershing": ("빌 애크먼", "현금흐름 좋은 우량주 8~12개 집중 + 행동주의", ""),
+    "baupost": ("세스 클라만", "안전마진 중시, 소외·특수상황 가치투자, 현금 비중을 크게 둠", ""),
+    "appaloosa": ("데이비드 테퍼", "위기 때 공격적으로 사는 역발상·사이클 투자", ""),
+    "thirdpoint": ("댄 로브", "이벤트 드리븐·행동주의, 경영 개선 요구", ""),
+    "greenlight": ("데이비드 아인혼", "저평가 롱 + 고평가 공매도 (공매도는 13F에 안 나옴)", ""),
+    "elliott": ("폴 싱어", "행동주의·부실채권, 지배구조 개선 압박", "13F는 주식 일부만 보임"),
+    "trian": ("넬슨 펠츠", "소비재·산업재 소수 종목 행동주의", ""),
 }
 INST_13F_FROM = "2025-01-01"     # 이 날짜 이후 분기말(2025Q1~)부터 보관
 INST_13F_PER_RUN = int(os.environ.get("INST13F_BUDGET", "20"))   # 정기 실행에서 새로 받는 공시 최대 수 (첫 채움은 inst13f 워크플로가 담당)
