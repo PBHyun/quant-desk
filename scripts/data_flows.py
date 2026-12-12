@@ -172,6 +172,7 @@ def etf_flows() -> dict:
 # ICI 는 GitHub 서버 접속을 막음(12/12~ 403) → 집 PC 업로더(tools/ici-uploader)가 집 인터넷으로 받은 표를
 # ici-raw 브랜치에 올리고, 여기서는 그걸 먼저 읽음. 10일 넘게 안 올라왔으면 ICI 직접 접속을 시도.
 ICI_SRC = {}
+ICI_UP = {}   # 집 PC 업로드 날짜 (파일별, 오래된 것도 기록 → 멈춤 경고용)
 
 
 def _ici_raw(name: str) -> str | None:
@@ -180,6 +181,8 @@ def _ici_raw(name: str) -> str | None:
     if not r.ok or "<table" not in r.text:
         return None
     m = re.search(r"quantdesk-fetched (\d{4}-\d{2}-\d{2})", r.text[:300])
+    if m:
+        ICI_UP[name] = m.group(1)
     if not m or m.group(1) < (now_kst() - timedelta(days=10)).strftime("%Y-%m-%d"):
         log.warning("ICI 원본(%s): 집 PC 업로드가 10일 넘게 없음 (%s)", name, m.group(1) if m else "날짜 없음")
         return None
@@ -320,6 +323,8 @@ def ici() -> dict:
             "mmf": {"dates": md, "total": tot, "retail": [mmf[d].get("retail") for d in md], "inst": [mmf[d].get("inst") for d in md], "chg": chg, "src": src},
             "mmf_ofr": dict(sorted((st.get("mmf_ofr") or {}).items())[-25:]),
             "combined_src": ICI_SRC.get("combined_flows") or ("이전 기록" if comb else None),
+            "upload": {"last": min(ICI_UP.values()) if ICI_UP else None,   # 둘 중 더 오래된 업로드 날짜
+                       "stale": not all(ICI_SRC.get(n, "").startswith(("집 PC", "ICI 직접")) for n in ("combined_flows", "mmf"))},
             "errors": errs}
 
 
