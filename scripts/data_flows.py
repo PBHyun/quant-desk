@@ -308,7 +308,8 @@ def ici() -> dict:
     comb = dict(sorted((st.get("combined") or {}).items())[-26:])
     mmf = dict(sorted((st.get("mmf") or {}).items())[-52:])
     src = f"ICI 전체 MMF · {ICI_SRC.get('mmf', '이전 기록')}"
-    if len(mmf) < 4 and st.get("mmf_fred"):
+    fresh = bool(mmf) and max(mmf) >= (now_kst() - timedelta(days=14)).strftime("%Y-%m-%d")
+    if not fresh and st.get("mmf_fred"):   # ICI 최신 자료가 있으면 주 수가 적어도 ICI 사용 (매주 쌓임)
         mmf = {d: {"total": v, "retail": v} for d, v in sorted(st["mmf_fred"].items())[-52:]}
         src = "연준 H.6 개인 MMF (ICI 접속 차단으로 대체)"
     md = list(mmf)
