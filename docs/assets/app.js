@@ -471,7 +471,7 @@ function viewSummary() {
   const tiles = Object.keys(KIND_N).map(k => { const xs = (E.buckets || []).filter(b => b.kind === k); if (!xs.length) return '';
     return `<div class="card"><h3>${KIND_N[k]}</h3>${xs.map(b => b.ok ? `<div style="display:grid;grid-template-columns:1fr 90px;gap:6px;align-items:center;padding:6px 0;border-top:1px solid var(--line)">
       <div><b>${esc(b.name)}</b> <span class="dim small">${b.tickers.join('·')}</span><div class="small">4주 ${bn(b.f4w)} <span class="dim">(AUM ${isNum(b.pct4w) ? (b.pct4w * 100).toFixed(1) + '%' : '-'})</span> · 1주 ${bn(b.f1w)} · 13주 ${bn(b.f13w)}</div></div>
-      <div title="최근 26주 주간 순유입">${bars(b.weekly)}</div></div>` : `<div class="small dim" style="padding:6px 0;border-top:1px solid var(--line)">${esc(b.name)} — 자료 없음</div>`).join('')}</div>`; }).join('');
+      <div title="최근 26주 주간 순유입">${bars(b.weekly)}</div></div>` : `<div class="small dim" style="padding:6px 0;border-top:1px solid var(--line)">${esc(b.name)} — ${b.pending ? '매일 기록 쌓는 중 (2회 실행 후 표시)' : '자료 없음'}</div>`).join('')}</div>`; }).join('');
   const C = I.combined || {}, cd = C.dates || [], R = C.rows || {};
   const RL = [['Equity', '주식 합계'], ['Domestic', '  美 국내주식'], ['World', '  해외주식'], ['Bond', '채권'], ['Commodity', '원자재'], ['Hybrid', '혼합'], ['Total', '합계']];
   const mb = v => isNum(v) ? `<span class="${cls(v)}">${v > 0 ? '+' : ''}${(v / 1000).toFixed(1)}</span>` : '-';
@@ -513,7 +513,7 @@ function viewSummary() {
     ${sig ? `<div class="grid g2" style="margin-bottom:12px">${sig}</div>` : ''}
     ${kr}${krm}${route}<div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(250px,1fr))">${tiles}</div>
     <div class="grid g2" style="margin-top:12px"><div class="card"><h3>ICI 주간 펀드·ETF 순유출입 <span class="small muted">장기 뮤추얼펀드 + ETF 합산 추정</span></h3>${ici}${(I.errors || []).length ? `<div class="small dim">${I.errors.map(esc).join(' · ')}</div>` : ''}</div>
-      <div class="card"><h3>美 MMF 잔고 <span class="small muted">ICI 주간 · 대기자금</span></h3>${mmf}</div></div>
+      <div class="card"><h3>美 MMF 잔고 <span class="small muted">${esc(M.src || 'ICI 주간')} · 대기자금</span></h3>${mmf}</div></div>
     <div class="card" style="margin-top:12px"><h3>CFTC 레버리지 펀드 포지션 <span class="small muted">헤지펀드·CTA (TFF, 선물)</span></h3>${cft}</div>
     <div class="section" style="margin-top:22px"><h2>레짐 보조지표</h2><span class="small muted">이전 '투자거장' 탭에 있던 매크로 지표</span></div>
     <div class="grid g2"><div class="card"><h3>시장 진자 <span class="muted small">하워드 막스 · 공포↔탐욕</span></h3><div class="kpi">${pend.score ?? '-'}</div>${gauge(pend.score, true)}<div class="note">${esc(pend.stance || '')}</div>

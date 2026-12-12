@@ -59,31 +59,27 @@ def _f(x):
 
 
 # ============================== 1) ETF 설정·환매 ==============================
+def _snap_val(v):
+    """스냅숏 한 칸: 예전 형식(주식수 숫자) 또는 [주식수, 순자산, 가격]."""
+    if isinstance(v, (int, float)):
+        return [float(v), None, None]
+    return (list(v) + [None, None, None])[:3]
+
+
 def _etf_one(t: str, start: str, snap: dict) -> dict | None:
+    """Yahoo 상장주식수 이력(get_shares_full)이 ETF 는 대부분 비어 있음(12/12 실측 0/25) →
+    매 실행 스냅숏(주식수·순자산 totalAssets·가격)을 쌓아 흐름을 계산. 주식수가 없으면 순자산 변화 − 가격효과로 추정."""
     import yfinance as yf
     tk = yf.Ticker(t)
     sh = None
     try:
-        s = tk.get_shares_full(start=start)
-        if s is not None and len(s):
-            s = s[~s.index.duplicated(keep="last")]
-            s.index = pd.to_datetime(s.index).tz_localize(None).normalize()
-            sh = s.groupby(level=0).last().astype(float)
+        s_ = tk.get_shares_full(start=start)
+        if s_ is not None and len(s_):
+            s_ = s_[~s_.index.duplicated(keep="last")]
+            s_.index = pd.to_datetime(s_.index).tz_localize(None).normalize()
+            sh = s_.groupby(level=0).last().astype(float)
     except Exception:  # noqa: BLE001
         sh = None
-    try:   # 이번 실행 스냅숏 (Yahoo 이력이 없거나 늦게 갱신될 때 대비)
-        cur = (tk.fast_info or {}).get("shares")
-        if cur:
-            snap.setdefault(t, {})[now_kst().strftime("%Y-%m-%d")] = float(cur)
-    except Exception:  # noqa: BLE001
-        pass
-    mine = pd.Series({pd.Timestamp(k): v for k, v in (snap.get(t) or {}).items()}, dtype=float)
-    if sh is None or not len(sh):
-        sh, src = mine, "스냅숏"
-    else:
-        sh, src = pd.concat([sh, mine[mine.index > sh.index.max()]]).sort_index(), "Yahoo"
-    if len(sh) < 2:
-        return None
     px = yf.download(t, start=start, interval="1d", auto_adjust=False, progress=False, threads=False)
     if px is None or not len(px):
         return None
@@ -91,15 +87,51 @@ def _etf_one(t: str, start: str, snap: dict) -> dict | None:
     if isinstance(close, pd.DataFrame):
         close = close.iloc[:, 0]
     close.index = pd.to_datetime(close.index).tz_localize(None).normalize()
+    shares = aum = None
+    try:
+        fi = tk.fast_info
+        shares = fi["shares"] if "shares" in list(fi.keys()) else None
+    except Exception:  # noqa: BLE001
+        shares = None
+    try:
+        info = tk.info or {}
+        shares = shares or info.get("sharesOutstanding")
+        aum = info.get("totalAssets") or info.get("netAssets")
+    except Exception:  # noqa: BLE001
+        pass
+    today = close.index[-1].strftime("%Y-%m-%d")
+    if shares or aum:
+        snap.setdefault(t, {})[today] = [float(shares) if shares else None, float(aum) if aum else None, float(close.iloc[-1])]
     idx = close.index
-    shd = sh.reindex(idx.union(sh.index)).sort_index().ffill().reindex(idx)
-    flow = (shd.diff() * close).fillna(0.0)          # 일별 순유입 추정 ($)
-    aum = float(shd.iloc[-1] * close.iloc[-1]) if shd.notna().iloc[-1] else None
-    last = idx[-1]
+    mine = {pd.Timestamp(k): _snap_val(v) for k, v in (snap.get(t) or {}).items()}
+    if sh is not None and len(sh) >= 2:
+        extra = pd.Series({k: v[0] for k, v in mine.items() if v[0] and k > sh.index.max()}, dtype=float)
+        sh = pd.concat([sh, extra]).sort_index()
+        shd = sh.reindex(idx.union(sh.index)).sort_index().ffill().reindex(idx)
+        flow = (shd.diff() * close).fillna(0.0)
+        aum_now, src = (float(shd.iloc[-1] * close.iloc[-1]) if shd.notna().iloc[-1] else aum), "Yahoo 주식수"
+        days = int(shd.notna().sum())
+    else:
+        ks = sorted(mine)
+        if len(ks) < 2:
+            return {"ticker": t, "pending": True, "aum": aum}
+        fl = {}
+        for k0, k1 in zip(ks, ks[1:]):
+            s0, a0, p0 = mine[k0]
+            s1, a1, p1 = mine[k1]
+            if s0 and s1 and p1:
+                fl[k1] = (s1 - s0) * p1
+            elif a0 and a1 and p0 and p1:
+                fl[k1] = a1 - a0 * (p1 / p0)          # 순자산 변화에서 가격 변동분을 뺀 순유입 추정
+        if not fl:
+            return {"ticker": t, "pending": True, "aum": aum}
+        flow = pd.Series(fl).sort_index()
+        aum_now, src, days = aum, "스냅숏", len(ks)
+    last = flow.index[-1]
     win = lambda n: float(flow[flow.index > last - timedelta(days=n)].sum())
     weekly = flow.resample("W-FRI").sum().iloc[-26:]
-    return {"ticker": t, "aum": aum, "f1w": win(7), "f4w": win(28), "f13w": win(91), "src": src,
-            "asof": last.strftime("%Y-%m-%d"), "days": int(shd.notna().sum()),
+    return {"ticker": t, "aum": aum_now, "f1w": win(7), "f4w": win(28), "f13w": win(91), "src": src,
+            "asof": last.strftime("%Y-%m-%d"), "days": days,
             "weekly": [[d.strftime("%Y-%m-%d"), round(float(v) / 1e6, 1)] for d, v in weekly.items()]}
 
 
@@ -115,9 +147,10 @@ def etf_flows() -> dict:
     write_json(STATE_ETF, snap)
     buckets = []
     for key, name, ts, kind in ETF_BUCKETS:
-        got = [res[t] for t in ts if res.get(t)]
+        got = [res[t] for t in ts if res.get(t) and not res[t].get("pending")]
         if not got:
-            buckets.append({"key": key, "name": name, "kind": kind, "tickers": ts, "ok": False})
+            pend = any(res.get(t) and res[t].get("pending") for t in ts)
+            buckets.append({"key": key, "name": name, "kind": kind, "tickers": ts, "ok": False, "pending": pend})
             continue
         aum = sum(g["aum"] or 0 for g in got)
         wk = {}
@@ -128,15 +161,19 @@ def etf_flows() -> dict:
                         "f1w": sum(g["f1w"] for g in got), "f4w": sum(g["f4w"] for g in got), "f13w": sum(g["f13w"] for g in got),
                         "pct4w": (sum(g["f4w"] for g in got) / aum) if aum else None,
                         "weekly": sorted(wk.items())[-26:], "src": "/".join(sorted({g["src"] for g in got}))})
-    n_ok = sum(1 for v in res.values() if v)
-    log.info("ETF 자금흐름: %d/%d 종목", n_ok, len(tickers))
-    return {"asof": max((v["asof"] for v in res.values() if v), default=None), "buckets": buckets,
-            "tickers": [v for v in res.values() if v], "n_ok": n_ok, "n": len(tickers)}
+    ok = [v for v in res.values() if v and not v.get("pending")]
+    n_pend = sum(1 for v in res.values() if v and v.get("pending"))
+    log.info("ETF 자금흐름: %d/%d 종목 (스냅숏 쌓는 중 %d)", len(ok), len(tickers), n_pend)
+    return {"asof": max((v["asof"] for v in ok), default=None), "buckets": buckets,
+            "tickers": ok, "n_ok": len(ok), "n_pending": n_pend, "n": len(tickers)}
 
 
 # ============================== 2) ICI 주간 ==============================
 def _tables(url: str) -> list[pd.DataFrame]:
-    r = session(UA).get(url, timeout=30)
+    s_ = session(UA)
+    s_.headers.update({"Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+                       "Accept-Language": "en-US,en;q=0.9", "Referer": "https://www.ici.org/research/stats"})
+    r = s_.get(url, timeout=30)
     r.raise_for_status()
     return pd.read_html(io.StringIO(r.text))
 
@@ -207,15 +244,27 @@ def ici() -> dict:
         except Exception as e:  # noqa: BLE001
             errs.append(f"{nm}: {str(e)[:80]}")
             log.warning("%s 실패: %s", nm, str(e)[:120])
+    if not st.get("mmf") or max(st["mmf"]) < (now_kst() - timedelta(days=14)).strftime("%Y-%m-%d"):
+        try:   # ICI 가 GitHub 서버를 막을 때(12/12 403): 연준 H.6 개인 MMF(WRMFNS, 주간, 십억 달러)로 대체
+            from data_macro import _fred
+            f = _fred("WRMFNS", (now_kst() - timedelta(days=400)).strftime("%Y-%m-%d"))
+            st["mmf_fred"] = {d.strftime("%Y-%m-%d"): float(v) for d, v in f.items()}
+            log.info("MMF 대체: FRED WRMFNS %d주", len(f))
+        except Exception as e:  # noqa: BLE001
+            errs.append(f"FRED 개인 MMF: {str(e)[:60]}")
     write_json(STATE_ICI, st)
     comb = dict(sorted((st.get("combined") or {}).items())[-26:])
     mmf = dict(sorted((st.get("mmf") or {}).items())[-52:])
+    src = "ICI (전체 MMF)"
+    if len(mmf) < 4 and st.get("mmf_fred"):
+        mmf = {d: {"total": v, "retail": v} for d, v in sorted(st["mmf_fred"].items())[-52:]}
+        src = "연준 H.6 개인 MMF (ICI 접속 차단으로 대체)"
     md = list(mmf)
     tot = [mmf[d].get("total") for d in md]
     chg = [None] + [(b - a) if a and b else None for a, b in zip(tot, tot[1:])]
     return {"combined": {"dates": list(comb), "rows": {k: [comb[d].get(k) for d in comb]
                                                         for k in ("Equity", "Domestic", "World", "Bond", "Taxable", "Commodity", "Hybrid", "Total")}},
-            "mmf": {"dates": md, "total": tot, "retail": [mmf[d].get("retail") for d in md], "inst": [mmf[d].get("inst") for d in md], "chg": chg},
+            "mmf": {"dates": md, "total": tot, "retail": [mmf[d].get("retail") for d in md], "inst": [mmf[d].get("inst") for d in md], "chg": chg, "src": src},
             "errors": errs}
 
 
