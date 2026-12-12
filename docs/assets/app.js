@@ -302,7 +302,7 @@ function viewLowPbr() {
     <div class="seg" id="lpg" style="margin-bottom:8px">${['비금융', '금융'].map(g => `<button data-v="${g}" class="${G === g ? 'on' : ''}">${g} <span class="dim">${all.filter(r => (r.group || '비금융') === g).length}</span></button>`).join('')}</div>
     <div class="controls">
       <div class="seg" id="lp">${[['0.5', 'PBR 0.5 미만'], ['0.7', '0.7 미만'], ['1.0', '1.0 미만'], ['1.3', '전체']].map(([v, t]) => `<button data-v="${v}" class="${UI.lp === v ? 'on' : ''}">${t}</button>`).join('')}</div>
-      <div class="seg" id="lpk">${[['ALL', '전체'], ['KRX', '거래소 저PBR 공표'], ['HDIV', '밸류업 고배당'], ...(G === '비금융' ? [['CASH', '순현금·유휴자산 30%↑'], ['GROW', '매출 성장']] : [['ROE', 'ROE 10%↑']]), ['TRE', '자사주 5%↑'], ['UP', '120일선 위']].map(([v, t]) => `<button data-v="${v}" class="${UI.lpk === v ? 'on' : ''}">${t}</button>`).join('')}</div>
+      <div class="seg wrap2" id="lpk">${[['ALL', '전체'], ['KRX', '거래소 저PBR 공표'], ['HDIV', '밸류업 고배당'], ...(G === '비금융' ? [['CASH', '순현금·유휴자산 30%↑'], ['GROW', '매출 성장']] : [['ROE', 'ROE 10%↑']]), ['TRE', '자사주 5%↑'], ['UP', '120일선 위']].map(([v, t]) => `<button data-v="${v}" class="${UI.lpk === v ? 'on' : ''}">${t}</button>`).join('')}</div>
       <div class="seg" id="cap">${['ALL', '대형', '중형', '소형'].map(x => `<button data-v="${x}" class="${UI.cap === x ? 'on' : ''}">${x === 'ALL' ? '전체 시총' : x}</button>`).join('')}</div>
       <input id="q" placeholder="종목명/코드 검색" value="${esc(UI.q)}" style="width:150px">
     </div><div id="tbl"></div>`;
