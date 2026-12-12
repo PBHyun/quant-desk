@@ -23,9 +23,64 @@ function Write-Log($msg) {
 }
 
 # ICI 는 브라우저가 아닌 요청을 403 으로 막는 경우가 있어 3단계로 시도:
-# 1) PowerShell  2) Windows 기본 curl  3) PC 에 설치된 Edge/Chrome 을 화면 없이(headless) 띄워 페이지 받기
+# 1) PowerShell  2) Windows 기본 curl  3) PC 에 설치된 Edge/Chrome 을 실제 창으로(화면 밖 위치) 띄워 표 꺼내기
 $UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0'
 $ACCEPT = 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8'
+$BrowserExe = @(
+  (Join-Path ${env:ProgramFiles(x86)} 'Microsoft\Edge\Application\msedge.exe'),
+  (Join-Path $env:ProgramFiles 'Microsoft\Edge\Application\msedge.exe'),
+  (Join-Path $env:ProgramFiles 'Google\Chrome\Application\chrome.exe'),
+  (Join-Path $env:LOCALAPPDATA 'Google\Chrome\Application\chrome.exe')
+) | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
+$Prof = Join-Path $env:LOCALAPPDATA 'quantdesk_browser'   # 평소 쓰는 Edge 와 분리된 전용 프로필
+$Port = 9333
+
+function Stop-QdBrowser {
+  if (-not $BrowserExe) { return }
+  Get-CimInstance Win32_Process -Filter "Name='$(Split-Path $BrowserExe -Leaf)'" -ErrorAction SilentlyContinue |
+    Where-Object { $_.CommandLine -like '*quantdesk_browser*' } |
+    ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+}
+
+function Invoke-Cdp($wsUrl, $expr) {
+  $ct = [Threading.CancellationToken]::None
+  $ws = New-Object System.Net.WebSockets.ClientWebSocket
+  try {
+    $ws.ConnectAsync([Uri]$wsUrl, $ct).Wait(10000) | Out-Null
+    $msg = @{ id = 1; method = 'Runtime.evaluate'; params = @{ expression = $expr; returnByValue = $true } } | ConvertTo-Json -Compress
+    $bytes = [Text.Encoding]::UTF8.GetBytes($msg)
+    $ws.SendAsync((New-Object 'ArraySegment[byte]' (,$bytes)), [Net.WebSockets.WebSocketMessageType]::Text, $true, $ct).Wait(10000) | Out-Null
+    $buf = New-Object byte[] 65536; $ms = New-Object IO.MemoryStream
+    do {
+      $task = $ws.ReceiveAsync((New-Object 'ArraySegment[byte]' (,$buf)), $ct)
+      if (-not $task.Wait(15000)) { return $null }
+      $ms.Write($buf, 0, $task.Result.Count)
+    } while (-not $task.Result.EndOfMessage)
+    $j = [Text.Encoding]::UTF8.GetString($ms.ToArray()) | ConvertFrom-Json
+    return $j.result.result.value
+  } finally { $ws.Dispose() }
+}
+
+function Get-ViaBrowser($url) {
+  if (-not $BrowserExe) { return $null }
+  Stop-QdBrowser
+  $argv = @("--remote-debugging-port=$Port", ('--user-data-dir="{0}"' -f $Prof), '--no-first-run', '--no-default-browser-check', '--remote-allow-origins=*',
+            '--window-position=-2400,-2400', '--window-size=1100,900', $url)
+  Start-Process -FilePath $BrowserExe -ArgumentList $argv | Out-Null
+  try {
+    $deadline = (Get-Date).AddSeconds(45)
+    while ((Get-Date) -lt $deadline) {
+      Start-Sleep -Seconds 3
+      try { $tabs = Invoke-RestMethod "http://127.0.0.1:$Port/json" -TimeoutSec 5 } catch { continue }
+      $tab = $tabs | Where-Object { $_.type -eq 'page' -and $_.url -like '*ici.org*' } | Select-Object -First 1
+      if (-not $tab) { continue }
+      $tables = Invoke-Cdp $tab.webSocketDebuggerUrl "[...document.querySelectorAll('table')].map(t => t.outerHTML).join('\n')"
+      if ($tables -match '<table') { return @($tables, "$(Split-Path $BrowserExe -Leaf) 창") }
+    }
+    return $null
+  } finally { Stop-QdBrowser }
+}
+
 function Get-Page($url) {
   $ErrorActionPreference = 'Continue'   # Edge/curl 이 stderr 에 쓰는 메시지로 스크립트가 멈추지 않게 (이 함수 안에서만)
   $why = @()
@@ -42,18 +97,10 @@ function Get-Page($url) {
     $why += "curl: HTTP $(($out -split "`n")[-1])"
   }
 
-  $browsers = @(
-    (Join-Path ${env:ProgramFiles(x86)} 'Microsoft\Edge\Application\msedge.exe'),
-    (Join-Path $env:ProgramFiles 'Microsoft\Edge\Application\msedge.exe'),
-    (Join-Path $env:ProgramFiles 'Google\Chrome\Application\chrome.exe'),
-    (Join-Path $env:LOCALAPPDATA 'Google\Chrome\Application\chrome.exe')
-  ) | Where-Object { $_ -and (Test-Path $_) }
-  foreach ($b in $browsers) {
-    $prof = Join-Path $env:TEMP 'quantdesk_headless'
-    $out = (& $b --headless --disable-gpu --no-first-run --no-default-browser-check "--user-data-dir=$prof" "--user-agent=$UA" --virtual-time-budget=8000 --dump-dom $url 2>$null) -join "`n"
-    if ($out -match '<table') { return @($out, (Split-Path $b -Leaf)) }
-    $why += "$(Split-Path $b -Leaf): 표 없음"
-  }
+  # 3) 실제 Edge(없으면 Chrome) 창을 화면 밖에 띄워 봇 확인을 통과시킨 뒤, 개발자 연결(CDP)로 표만 꺼냄
+  $t = Get-ViaBrowser $url
+  if ($t) { return @($t[0], $t[1]) }
+  $why += "브라우저 창: 45초 안에 표가 나오지 않음"
   throw "ICI 페이지를 받지 못함 ($url) — $($why -join ' / ')"
 }
 
