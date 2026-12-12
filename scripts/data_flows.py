@@ -169,13 +169,63 @@ def etf_flows() -> dict:
 
 
 # ============================== 2) ICI 주간 ==============================
+# ICI 는 GitHub 서버 접속을 막음(12/12~ 403) → 집 PC 업로더(tools/ici-uploader)가 집 인터넷으로 받은 표를
+# ici-raw 브랜치에 올리고, 여기서는 그걸 먼저 읽음. 10일 넘게 안 올라왔으면 ICI 직접 접속을 시도.
+ICI_SRC = {}
+
+
+def _ici_raw(name: str) -> str | None:
+    repo = os.environ.get("GITHUB_REPOSITORY") or "PBHyun/quant-desk"
+    r = session(UA).get(f"https://raw.githubusercontent.com/{repo}/ici-raw/{name}.html", timeout=20)
+    if not r.ok or "<table" not in r.text:
+        return None
+    m = re.search(r"quantdesk-fetched (\d{4}-\d{2}-\d{2})", r.text[:300])
+    if not m or m.group(1) < (now_kst() - timedelta(days=10)).strftime("%Y-%m-%d"):
+        log.warning("ICI 원본(%s): 집 PC 업로드가 10일 넘게 없음 (%s)", name, m.group(1) if m else "날짜 없음")
+        return None
+    ICI_SRC[name] = f"집 PC 업로드 {m.group(1)}"
+    return r.text
+
+
 def _tables(url: str) -> list[pd.DataFrame]:
+    name = url.rstrip("/").split("/")[-1]
+    raw = safe(lambda: _ici_raw(name), None, f"ICI 원본 {name}")
+    if raw:
+        return pd.read_html(io.StringIO(raw))
     s_ = session(UA)
     s_.headers.update({"Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
                        "Accept-Language": "en-US,en;q=0.9", "Referer": "https://www.ici.org/research/stats"})
     r = s_.get(url, timeout=30)
     r.raise_for_status()
+    ICI_SRC[name] = "ICI 직접"
     return pd.read_html(io.StringIO(r.text))
+
+
+def ofr_mmf(st: dict) -> None:
+    """미 재무부 금융조사국(OFR) MMF 전체 투자 합계 (월말, SEC N-MFP 기반, 키 불필요) → 십억 달러."""
+    r = session(UA).get("https://data.financialresearch.gov/v1/series/timeseries", timeout=30,
+                        params={"mnemonic": "MMF-MMF_TOT-M", "start_date": (now_kst() - timedelta(days=800)).strftime("%Y-%m-%d")})
+    r.raise_for_status()
+    j = r.json()
+    rows = j if isinstance(j, list) else (j.get("timeseries", {}).get("aggregation") or j.get("data") or [])
+    out = {}
+    for x in rows:
+        d, v = (x[0], x[1]) if isinstance(x, (list, tuple)) else (x.get("date"), x.get("value"))
+        if d and v is not None:
+            v = float(v)
+            out[str(d)[:10]] = v / 1e9 if v > 1e7 else v      # 달러 단위로 오면 십억 달러로
+    if not out:
+        raise ValueError(f"OFR 응답 형식 다름: {str(j)[:120]}")
+    st["mmf_ofr"] = out
+
+
+def _promote(df: pd.DataFrame) -> pd.DataFrame:
+    """ICI 표는 날짜가 머리줄(<th>)이 아니라 첫 행에 있음 → 첫 행을 열 이름으로 올림."""
+    if not _date_cols(df) and len(df) > 1 and any(re.search(r"\d{1,2}/\d{1,2}/\d{4}", str(x)) for x in df.iloc[0]):
+        head = [str(x) for x in df.iloc[0]]
+        df = df.iloc[1:].reset_index(drop=True)
+        df.columns = head
+    return df
 
 
 def _date_cols(df: pd.DataFrame) -> list:
@@ -191,6 +241,7 @@ def _date_cols(df: pd.DataFrame) -> list:
 def ici_combined(st: dict) -> None:
     """장기 뮤추얼펀드 + ETF 합산 주간 순유출입 (백만 달러)."""
     for df in _tables("https://www.ici.org/research/stats/combined_flows"):
+        df = _promote(df)
         dc = _date_cols(df)
         if len(dc) < 2:
             continue
@@ -214,6 +265,7 @@ def ici_combined(st: dict) -> None:
 def ici_mmf(st: dict) -> None:
     """MMF 잔고 (십억 달러): 합계·개인·기관."""
     for df in _tables("https://www.ici.org/research/stats/mmf"):
+        df = _promote(df)
         dc = [x for x in _date_cols(df)]
         if not dc:
             continue
@@ -238,7 +290,7 @@ def ici_mmf(st: dict) -> None:
 def ici() -> dict:
     st = read_json(STATE_ICI, {}) or {}
     errs = []
-    for fn, nm in ((ici_combined, "ICI 펀드·ETF 흐름"), (ici_mmf, "ICI MMF")):
+    for fn, nm in ((ici_combined, "ICI 펀드·ETF 흐름"), (ici_mmf, "ICI MMF"), (ofr_mmf, "OFR 전체 MMF(월간)")):
         try:
             fn(st)
         except Exception as e:  # noqa: BLE001
@@ -255,7 +307,7 @@ def ici() -> dict:
     write_json(STATE_ICI, st)
     comb = dict(sorted((st.get("combined") or {}).items())[-26:])
     mmf = dict(sorted((st.get("mmf") or {}).items())[-52:])
-    src = "ICI (전체 MMF)"
+    src = f"ICI 전체 MMF · {ICI_SRC.get('mmf', '이전 기록')}"
     if len(mmf) < 4 and st.get("mmf_fred"):
         mmf = {d: {"total": v, "retail": v} for d, v in sorted(st["mmf_fred"].items())[-52:]}
         src = "연준 H.6 개인 MMF (ICI 접속 차단으로 대체)"
@@ -265,6 +317,8 @@ def ici() -> dict:
     return {"combined": {"dates": list(comb), "rows": {k: [comb[d].get(k) for d in comb]
                                                         for k in ("Equity", "Domestic", "World", "Bond", "Taxable", "Commodity", "Hybrid", "Total")}},
             "mmf": {"dates": md, "total": tot, "retail": [mmf[d].get("retail") for d in md], "inst": [mmf[d].get("inst") for d in md], "chg": chg, "src": src},
+            "mmf_ofr": dict(sorted((st.get("mmf_ofr") or {}).items())[-25:]),
+            "combined_src": ICI_SRC.get("combined_flows") or ("이전 기록" if comb else None),
             "errors": errs}
 
 
