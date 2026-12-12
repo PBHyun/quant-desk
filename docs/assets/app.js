@@ -544,6 +544,10 @@ function flowsHtml() {
   const ici = cd.length ? `<div class="tablewrap"><table><thead><tr><th class="l">$B (주간)</th>${cd.slice(-5).map(d => `<th>${d.slice(5).replace('-', '.')}</th>`).join('')}<th>5주 합</th></tr></thead><tbody>
       ${RL.map(([k, n]) => { const v = (R[k] || []).slice(-5); return `<tr><td class="l" style="white-space:pre">${n}</td>${v.map(x => `<td class="num">${mb(x)}</td>`).join('')}<td class="num"><b>${mb(v.reduce((a, b) => a + (b || 0), 0))}</b></td></tr>`; }).join('')}</tbody></table></div>` : '<div class="empty">ICI 자료 없음</div>';
   const M = I.mmf || {}, mt = (M.total || []).filter(isNum), mc = (M.chg || []).filter(isNum);
+  const OF = Object.entries(I.mmf_ofr || {}), ofl = OF[OF.length - 1], ofp = OF[OF.length - 2], of12 = OF[OF.length - 13];
+  const ofr = ofl ? `<div class="plan" style="margin-top:10px"><div><small>전체 MMF (OFR, 월말 ${esc(ofl[0].slice(0, 7))})</small><b>$${(ofl[1] / 1000).toFixed(2)}T</b></div>
+      <div><small>전월 대비</small><b class="${cls(ofp ? ofl[1] - ofp[1] : null)}">${ofp ? sgn(ofl[1] - ofp[1], 0) + 'B' : '-'}</b></div><div><small>1년 전 대비</small><b class="${cls(of12 ? ofl[1] - of12[1] : null)}">${of12 ? pct(ofl[1] / of12[1] - 1, 1) : '-'}</b></div></div>
+      <div class="small dim">개인+기관 전체 · SEC N-MFP 기반 월간 (위 주간 자료가 개인 MMF뿐일 때 기관 자금까지 보완)</div>` : '';
   const m4 = mc.slice(-4).reduce((a, b) => a + b, 0), mavg = mc.length >= 8 ? mc.slice(-13).reduce((a, b) => a + b, 0) / mc.slice(-13).length * 4 : null;
   const mmf = mt.length ? `<div class="plan"><div><small>MMF 잔고</small><b>$${(mt[mt.length - 1] / 1000).toFixed(2)}T</b></div><div><small>1주 변화</small><b class="${cls(mc[mc.length - 1])}">${sgn(mc[mc.length - 1], 0)}B</b></div>
       <div><small>4주 변화</small><b class="${cls(m4)}">${sgn(m4, 0)}B</b></div><div><small>평소 4주(13주 평균)</small><b>${isNum(mavg) ? sgn(mavg, 0) + 'B' : '-'}</b></div></div>
@@ -576,8 +580,8 @@ function flowsHtml() {
     ${sig ? `<div class="g22" style="margin-bottom:12px">${sig}</div>` : ''}
     ${kr}${krm}
     ${route}<div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(250px,1fr))">${tiles}</div>
-    ${sub('ici', '美 펀드 흐름 · MMF · CFTC 레버리지 펀드 포지션', `<div class="grid g2"><div class="card"><h3>ICI 주간 펀드·ETF 순유출입 <span class="small muted">장기 뮤추얼펀드 + ETF 합산 추정</span></h3>${ici}${(I.errors || []).length ? `<div class="small dim">${I.errors.map(esc).join(' · ')}</div>` : ''}</div>
-      <div class="card"><h3>美 MMF 잔고 <span class="small muted">${esc(M.src || 'ICI 주간')} · 대기자금</span></h3>${mmf}</div></div>
+    ${sub('ici', '美 펀드 흐름 · MMF · CFTC 레버리지 펀드 포지션', `<div class="grid g2"><div class="card"><h3>ICI 주간 펀드·ETF 순유출입 <span class="small muted">장기 뮤추얼펀드 + ETF 합산 추정${I.combined_src ? ' · ' + esc(I.combined_src) : ''}</span></h3>${ici}${(I.errors || []).length ? `<div class="small dim">${I.errors.map(esc).join(' · ')}</div>` : ''}</div>
+      <div class="card"><h3>美 MMF 잔고 <span class="small muted">${esc(M.src || 'ICI 주간')} · 대기자금</span></h3>${mmf}${ofr}</div></div>
     <div class="card" style="margin-top:12px"><h3>CFTC 레버리지 펀드 포지션 <span class="small muted">헤지펀드·CTA (TFF, 선물)</span></h3>${cft}</div>`, false)}`;
   const after = () => {
     const drawMmf = () => { if (mt.length && $('#mmfc') && !$('#mmfc').dataset.done) { $('#mmfc').dataset.done = 1; lwcLines($('#mmfc'), [{points: (M.dates || []).map((d, i) => [d, M.total[i]])}]); } };
