@@ -175,8 +175,8 @@ def _mobile_market_value(market: str, top: int) -> list[dict]:
 
 
 def _krx_market_cap(market: str) -> list[dict]:
-    """KRX 정보데이터시스템 (로그인 필요: KRX_ID/KRX_PW 환경변수. 없으면 호출하지 않고 [] 반환)."""
-    if not (os.environ.get("KRX_ID") and os.environ.get("KRX_PW")):
+    """KRX 정보데이터시스템 시총 (로그인 또는 비로그인 조회가 될 때만, 아니면 [])."""
+    if not krx_ok():
         return []
     from util import now_kst
     s = session()
@@ -256,12 +256,16 @@ def _krxapi_market_cap(market: str, top: int) -> list[dict]:
 
 
 def universe() -> pd.DataFrame:
-    """국내 유니버스: KRX Open API(공식) → 네이버 PC → 공공데이터 → 네이버 모바일 → KRX 웹 → 마지막 성공 캐시 순으로 시도."""
+    """국내 유니버스: KRX Open API(2027-01-29 종료) → KRX 웹(로그인/비로그인) → 공공데이터포털 → 네이버 PC → 네이버 모바일 → 마지막 성공 캐시."""
     import os
     from util import read_json, write_json
     cache_path = os.path.join(C.STATE_DIR, "kr_universe.json")
     rows, source = [], None
-    if os.environ.get("KRX_API_KEY"):
+    from util import now_kst as _nk
+    api_alive = _nk().strftime("%Y-%m-%d") <= C.KRX_OPENAPI_END
+    if os.environ.get("KRX_API_KEY") and not api_alive:
+        log.warning("KRX Open API 는 %s 종료 → 사용 안 함 (Secrets 의 KRX_API_KEY 삭제 가능, 공공데이터포털로 대체)", C.KRX_OPENAPI_END)
+    if os.environ.get("KRX_API_KEY") and api_alive:
         for mk, top in (("KOSPI", C.KR_TOP_KOSPI), ("KOSDAQ", C.KR_TOP_KOSDAQ)):
             got = safe(lambda: _krxapi_market_cap(mk, top), [], f"KRX Open API 시총 {mk}") or []
             got = sorted([g for g in got if _is_common_stock(g["name"], g["code"]) and g["mcap"] == g["mcap"]], key=lambda g: -g["mcap"])
@@ -270,6 +274,19 @@ def universe() -> pd.DataFrame:
             source = f"KRX Open API ({KRXAPI_STATE['day']})"
             # PER·ROE 는 네이버 PC 가 되면 보충 (안 되면 build 에서 DART 재무로 계산)
         else:
+            rows = []
+    if not rows:   # (12/12) Open API 다음 순서: KRX 웹(당일) → 공공데이터포털(전 영업일) → 네이버 PC → 네이버 모바일
+        alts = ([("KRX", lambda m, top: _krx_market_cap(m))] if krx_ok() else []) + \
+               ([("공공데이터포털", _gov_market_cap)] if _gov_key() else [])
+        for name, fn in alts:
+            for mk, top in (("KOSPI", C.KR_TOP_KOSPI), ("KOSDAQ", C.KR_TOP_KOSDAQ)):
+                got = safe(lambda: fn(mk, top), [], f"{name} 시총 {mk}") or []
+                got = sorted([g for g in got if _is_common_stock(g["name"], g["code"]) and g["mcap"] == g["mcap"]],
+                             key=lambda g: -g["mcap"])
+                rows += got[:top]
+            if len(rows) >= (C.KR_TOP_KOSPI + C.KR_TOP_KOSDAQ) * 0.9:
+                source = name
+                break
             rows = []
     for sosok, top in ((0, C.KR_TOP_KOSPI), (1, C.KR_TOP_KOSDAQ)) if not rows else ():
         got, page = [], 1
@@ -284,8 +301,7 @@ def universe() -> pd.DataFrame:
     if rows and not source:
         source = "네이버 PC"
     elif not rows:
-        alts = ([("공공데이터포털", _gov_market_cap)] if _gov_key() else []) + \
-               [("네이버 모바일", _mobile_market_value), ("KRX", lambda m, top: _krx_market_cap(m))]
+        alts = [("네이버 모바일", _mobile_market_value)]
         for name, fn in alts:
             for mk, top in (("KOSPI", C.KR_TOP_KOSPI), ("KOSDAQ", C.KR_TOP_KOSDAQ)):
                 got = safe(lambda: fn(mk, top), [], f"{name} 시총 {mk}") or []
@@ -375,10 +391,10 @@ def _krx_flows(code: str, days: int = 60) -> list[dict]:
     """KRX(pykrx) 투자자별 순매매량: 로그인(KRX_ID/KRX_PW) 없으면 [] 반환.
     get_market_trading_volume_by_date 일반 모드 컬럼: [기관합계, 기타법인, 개인, 외국인합계, 전체].
     flow.py는 foreign/inst 수량만 쓰고 foreign_ratio가 없어도 NaN→0으로 처리됨."""
-    if not (os.environ.get("KRX_ID") and os.environ.get("KRX_PW")):
+    if not krx_ok():
         if not _KRX_WARNED["no_creds"]:
             _KRX_WARNED["no_creds"] = True
-            log.warning("KRX 수급 건너뜀: KRX_ID/KRX_PW 없음 (data.krx.co.kr 계정 → GitHub Secrets 등록)")
+            log.warning("KRX 수급 건너뜀: KRX 로그인 실패 + 비로그인 조회도 안 됨 (12/25부터 비로그인 조회 가능 예정)")
         return []
     try:
         from pykrx import stock as _krx_stock
@@ -515,7 +531,7 @@ def _krx_build_inner() -> dict:
     from util import now_kst, read_json, write_json
     path = os.path.join(C.STATE_DIR, "krx_flows.json")
     st = read_json(path, {}) or {}
-    if not (os.environ.get("KRX_ID") and os.environ.get("KRX_PW")):
+    if not krx_ok():
         # 이번 실행에서 KRX 로그인이 안 되어도, 저장소에 있는 기존 KRX 기록(다른 실행·집 PC 수집기)은 그대로 사용
         # (_krx_rows 가 최근 5일 이내 자료만 쓰므로 오래된 기록은 자동으로 빠짐)
         if st.get("days"):
@@ -797,7 +813,7 @@ def sector_val() -> dict:
     now = now_kst()
     if cache.get("fetched", "")[:10] == now.strftime("%Y-%m-%d") and cache.get("map"):
         return cache
-    if not (os.environ.get("KRX_ID") and os.environ.get("KRX_PW")):
+    if not krx_ok():
         return cache
     try:
         from pykrx import stock as pk
@@ -905,3 +921,56 @@ def krx_login_check() -> bool:
         os.environ.pop("KRX_ID", None)     # pykrx 와 이 모듈의 KRX 경로가 모두 건너뛰도록
         os.environ.pop("KRX_PW", None)
     return ok
+
+
+# ---------------------------------------------------------------- KRX 접근 방식 (12/25 회원제 변경 대비)
+# KRX Data Marketplace 는 2026-12-25 부터 통계 화면을 로그인 없이 제공하고 무료 회원 정보를 파기함.
+# 실행마다 한 번: 로그인(KRX_ID/KRX_PW) 되면 'login', 아니면 비로그인으로 통계 1건을 받아 보고 되면 'anon', 둘 다 안 되면 None.
+# pykrx 는 KRX_ID/KRX_PW 환경변수가 없으면 로그인 없이 요청하므로 'anon' 이면 그대로 쓸 수 있음.
+KRX_MODE = {"m": "?"}
+
+
+def _krx_anon_probe() -> bool:
+    import requests
+    from datetime import timedelta
+    from util import now_kst
+    h = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+         "Referer": "https://data.krx.co.kr/contents/MDC/MDI/outerLoader/index.cmd", "X-Requested-With": "XMLHttpRequest"}
+    s = requests.Session()
+    tried = 0
+    for back in range(0, 8):
+        d = now_kst().date() - timedelta(days=back)
+        if d.weekday() >= 5:
+            continue
+        tried += 1
+        r = s.post("https://data.krx.co.kr/comm/bldAttendant/getJsonData.cmd", headers=h, timeout=15, data={
+            "bld": "dbms/MDC/STAT/standard/MDCSTAT01501", "locale": "ko_KR", "mktId": "STK",
+            "trdDd": d.strftime("%Y%m%d"), "share": "1", "money": "1", "csvxls_isNo": "false"})
+        txt = r.text.strip()
+        if txt.startswith("{") and len(r.json().get("OutBlock_1") or []) > 100:
+            return True
+        if not txt.startswith("{") or "LOGOUT" in txt[:200].upper():
+            return False          # 로그인 요구 응답 → 더 시도하지 않음
+        if tried >= 3:
+            return False
+    return False
+
+
+def krx_mode() -> str | None:
+    if KRX_MODE["m"] != "?":
+        return KRX_MODE["m"]
+    if KRX_LOGIN["ok"] is None:
+        krx_login_check()
+    if KRX_LOGIN["ok"]:
+        KRX_MODE["m"] = "login"
+    else:
+        os.environ.pop("KRX_ID", None)
+        os.environ.pop("KRX_PW", None)
+        ok = safe(_krx_anon_probe, False, "KRX 비로그인 조회 확인")
+        KRX_MODE["m"] = "anon" if ok else None
+        log.info("KRX 비로그인 조회: %s", "가능 → KRX 수급·업종·시총 사용" if ok else "불가 (12/25 이전이거나 차단) → 대체 경로")
+    return KRX_MODE["m"]
+
+
+def krx_ok() -> bool:
+    return krx_mode() is not None

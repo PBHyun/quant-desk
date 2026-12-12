@@ -11,6 +11,7 @@ OFFLINE = os.environ.get("QD_OFFLINE", "0") == "1"   # 1 이면 합성 데이터
 # ---------------- 유니버스 ----------------
 KR_TOP_KOSPI = int(os.environ.get("QD_KR_KOSPI", 200))   # 코스피 시총 상위 N
 KR_TOP_KOSDAQ = int(os.environ.get("QD_KR_KOSDAQ", 150))  # 코스닥 시총 상위 N
+KRX_OPENAPI_END = "2027-01-29"   # KRX Open API 서비스 종료일 (이후 자동으로 건너뜀, 같은 자료는 공공데이터포털)
 KR_NO_FIN = {"088980", "415640"}   # (12/12) 인프라 투융자회사(맥쿼리인프라·KB발해인프라): 일반 기업 재무표가 없음 → 재무 수집·AI 위원회 판단 제외(기권). 추세·수급은 그대로
 KR_FLOW_PAGES = 2           # 네이버 외국인·기관 표 페이지 수 (1페이지=20거래일)
 US_INCLUDE_SP500 = True
