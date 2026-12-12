@@ -1,0 +1,25 @@
+name: uni-test
+
+# 국내 유니버스 대체 경로(공공데이터포털) 점검 — 수동 실행 전용. 저장소에 아무것도 커밋하지 않음.
+on:
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - name: Compare universe sources
+        env:
+          DATA_GO_KR_KEY: ${{ secrets.DATA_GO_KR_KEY }}
+          KRX_API_KEY: ${{ secrets.KRX_API_KEY }}
+        run: python scripts/uni_test.py
