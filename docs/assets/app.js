@@ -109,7 +109,9 @@ function route() {
 }
 // 휴대폰: 아래로 스크롤하면 상단 정보줄 접기 (탭 메뉴만 남김)
 let _lastY = 0;
-window.addEventListener('scroll', () => { const y = window.scrollY, h = document.querySelector('header'); if (window.innerWidth <= 700) h.classList.toggle('compact', y > 80 && y > _lastY); else h.classList.remove('compact'); _lastY = y; }, {passive: true});
+function _setHbarH(){const b=document.querySelector('header .hbar');if(b)document.documentElement.style.setProperty('--hbarH',b.offsetHeight+'px');}
+window.addEventListener('load',_setHbarH);window.addEventListener('resize',_setHbarH);_setHbarH();
+window.addEventListener('scroll', () => { const y = window.scrollY, h = document.querySelector('header'); if (window.innerWidth > 700) { h.classList.remove('compact'); _lastY = y; return; } const d = y - _lastY; if (y <= 80) h.classList.remove('compact'); else if (d > 12) { if (!h.classList.contains('compact')) _setHbarH(); h.classList.add('compact'); } else if (d < -12) h.classList.remove('compact'); else return; _lastY = y; }, {passive: true});
 
 /* ---------------- 공통 위젯 ---------------- */
 function spark(series, n = 120) {

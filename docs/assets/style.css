@@ -176,7 +176,8 @@ details.sec:not([open])>summary::before{transform:rotate(-90deg)}
 .cut{font-size:12px;color:var(--sub)}
 @media (max-width:700px){
   .g22{grid-template-columns:1fr}
-  header.compact .hbar{display:none}
+  header{transition:transform .2s ease;will-change:transform}
+  header.compact{transform:translateY(calc(-1 * var(--hbarH,56px)))}
   .mkt{gap:6px}
 }
 .pager{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:10px}.pager>button{background:var(--panel2);color:var(--text);border:1px solid var(--line);border-radius:8px;padding:6px 12px;font:inherit;font-weight:600;cursor:pointer}.pager>button:disabled{opacity:.35;cursor:default}.pager .seg{flex-wrap:wrap}
