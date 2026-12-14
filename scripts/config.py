@@ -64,6 +64,7 @@ FRED_SERIES = {
     "NFCI": ("NFCI", "시카고연준 금융여건", "신용·유동성", "idx"),
     "WALCL": ("WALCL", "연준 총자산", "신용·유동성", "$mn"),
     "RRP": ("RRPONTSYD", "역레포 잔액", "신용·유동성", "$bn"),
+    "RESERVES": ("WRESBAL", "연준 지급준비금", "신용·유동성", "$bn"),
     "TGA": ("WTREGEN", "재무부 TGA", "신용·유동성", "$mn"),
     "CPI": ("CPIAUCSL", "美 CPI", "경제지표", "idx"),
     "CORE_PCE": ("PCEPILFE", "美 근원 PCE", "경제지표", "idx"),
