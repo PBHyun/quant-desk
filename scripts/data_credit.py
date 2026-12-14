@@ -52,23 +52,23 @@ NEWS_Q = [("en", "private credit"), ("en", "business development company BDC"),
 
 # ---------------------------------------------------------------- 분류 (업종·투자유형)
 IND_MAP = [
-    ("소프트웨어·IT", r"software|technology|internet|it services|information|computer|semiconductor|electronic|data"),
-    ("헬스케어", r"health|pharma|biotech|medical|life science"),
+    ("소프트웨어·IT", r"software|technology|internet|it services|information|computer|semiconductor|electronic|data|cyber"),
+    ("헬스케어", r"health|pharma|biotech|medical|life science|drug"),
     ("금융·보험", r"financ|insurance|bank|capital markets|asset management|specialty finance|investment fund|reit"),
     ("기업서비스", r"business serv|commercial|professional|consult|outsourc|staffing|support serv"),
     ("소비자 서비스", r"consumer serv|hotel|leisure|gaming|restaurant|education|personal|recreation"),
     ("유통·소비재", r"retail|consumer|food|beverage|household|apparel|textile|distribut|wholesale|durable|cosmetic"),
-    ("산업재", r"industrial|manufactur|machinery|capital goods|aerospace|defense|building|construction|engineer|electrical equip"),
+    ("산업재", r"space|industrial|manufactur|machinery|capital goods|aerospace|defense|building|construction|engineer|electrical equip"),
     ("미디어·통신", r"media|entertain|telecom|communication|broadcast|advertis|publish|wireless"),
     ("에너지·유틸리티", r"energy|oil|gas|power|utilit|renewable|electric"),
     ("소재·화학", r"chemical|material|packag|metal|mining|paper|forest|container|plastic"),
-    ("운송·물류", r"transport|logistic|airline|trucking|shipping|automotive|auto "),
+    ("운송·물류", r"transport|logistic|airline|trucking|shipping|automo|auto |road|rail|marine"),
     ("부동산", r"real estate|property"),
     ("정부·공공", r"government|public"),
 ]
 TYPE_MAP = [
     ("2순위 담보", r"second lien|2nd lien|second-lien|secondlien"),
-    ("1순위 담보", r"first lien|1st lien|senior secured|unitranche|first-lien|firstlien|senior debt|senior loan|revolv|delayed draw"),
+    ("1순위 담보", r"first lien|1st lien|one stop|senior secured|unitranche|first-lien|firstlien|senior debt|senior loan|revolv|delayed draw"),
     ("후순위·무담보", r"subordinat|unsecured|mezzanine|junior|senior note|bond"),
     ("구조화·JV", r"structured|clo|joint venture|\bjv\b|asset backed|abs|subordinated certificate|income note"),
     ("주식·지분", r"equity|preferred|common|warrant|stock|membership|unit|partnership interest|ownership"),
@@ -333,6 +333,11 @@ def _prices(tickers: list[str]) -> dict:
     return out
 
 
+# 집중도 표에 섞여 있는 합계·현금·구분 줄 (업종·유형이 아님)
+NOT_CAT = re.compile(r"\btotal\b|cash|^investment portfolio$|investments? in securities|restricted securities|investments after|"
+                     r"interest rate|fixed interest|floating interest|non ?accrual|^debt securities$|^investments?$", re.I)
+
+
 def _cats(raw: dict, table) -> dict:
     out = {}
     for k, v in raw.items():
@@ -348,13 +353,15 @@ def _merge_mix(soi: dict | None, nm: dict | None) -> dict:
     if not nm:
         return m
     for key, table in (("ind", IND_MAP), ("type", TYPE_MAP)):
-        raw = nm.get(key)
+        raw = {k: v for k, v in (nm.get(key) or {}).items() if not NOT_CAT.search(k)}
         if not raw or nm["period"] < (m.get("period") or "")[:7]:
             continue
         how = nm.get(key + "_how", "주석 집중도 표")
         cov = 1.0 if how == "주석 집중도 표" or not m.get("total") else round(min(1.0, sum(raw.values()) / m["total"]), 3)
+        if key == "type":   # 유형은 분류표에 안 걸린 줄(사업부 구분 등)만큼 덜 믿음
+            cov = round(cov * sum(v for k, v in raw.items() if _classify(k, table) != "기타") / sum(raw.values()), 3)
         old = m.get(key + "_cov") if m.get(key) else 0
-        if cov > (old or 0) + 0.05:                     # 더 많이 분류된 쪽을 씀
+        if (old or 0) < 0.5 and cov > (old or 0) + 0.05:   # 종목별 명세가 절반 넘게 분류됐으면 그대로, 아니면 더 많이 분류된 쪽
             m[key] = _cats(raw, table)
             m[key + "_cov"] = None if how == "주석 집중도 표" else cov
             m[key + "_src"] = f"{how} ({nm['period']})"
