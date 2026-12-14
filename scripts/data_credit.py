@@ -95,6 +95,14 @@ def _member(v) -> str:
     return s.replace("And", "and").strip()
 
 
+def _axis_member(seg, pat: str) -> str:
+    """'AxisA=MemA;AxisB=MemB;' 에서 축 이름이 pat 에 맞는 멤버만."""
+    for pair in str(seg or "").split(";"):
+        if "=" in pair and re.search(pat, pair.split("=")[0], re.I):
+            return _member(pair)
+    return ""
+
+
 def _classify(name: str, table) -> str:
     low = name.lower()
     for cat, pat in table:
@@ -175,9 +183,11 @@ def _process(zf: zipfile.ZipFile, st: dict) -> None:
     seg_rows = []
     for ch in it or []:
         # 업종·유형별 공정가치 합계 (주석의 집중도 표): 축 하나짜리 InvestmentOwnedAtFairValue — 회사 고유 축도 여기엔 남아 있음
-        sg = ch[(ch["tag"] == "InvestmentOwnedAtFairValue") & (ch["dimn"].fillna("") == "1")]
+        # 축 1개 = 집중도 표 합계, 축 여러 개 = 종목별 명세(회사 고유 업종 축 포함 — SEC 의 SOI 표에선 빠지는 부분)
+        sg = ch[(ch["tag"] == "InvestmentOwnedAtFairValue") & (ch["dimn"].fillna("0") != "0")]
         if len(sg):
-            seg_rows.append(sg[sg["segments"].fillna("").str.contains(r"industr|sector|investmenttype|lien", case=False, regex=True)])
+            seg_rows.append(sg[sg["segments"].fillna("").str.contains(r"industr|sector|investmenttype|lien", case=False, regex=True)]
+                            [["adsh", "ddate", "segments", "dimn", "value"]])
         ch = ch[ch["tag"].isin(["NetAssetValuePerShare", "AssetsNet"]) & (ch["segments"].fillna("") == "")]
         if "qtrs" in ch:
             ch = ch[ch["qtrs"].fillna("0") == "0"]   # 시점 값만
@@ -211,15 +221,23 @@ def _process(zf: zipfile.ZipFile, st: dict) -> None:
             cur = numix.get(cik)
             if cur and (cur["period"], cur["filed"]) >= (d, filed):
                 continue
-            axis = g["segments"].str.split("=").str[0].str.lower()
-            ind = g[axis.str.contains("industr|sector")]
-            typ = g[axis.str.contains("investmenttype|lien")]
             rec = {"period": d, "filed": filed}
-            for nm, part in (("ind", ind), ("type", typ)):
-                if len(part):
-                    by = part.groupby(part["segments"].map(_member))["_v"].max()   # 같은 멤버 중복(정정·반복) → 한 번만
-                    rec[nm] = {k: float(v) for k, v in by.items() if k}
-            if len(rec) > 2:
+            for nm, pat in (("ind", r"industr|sector"), ("type", r"investmenttype|lien")):
+                mem = g["segments"].map(lambda x, pat=pat: _axis_member(x, pat))
+                part = g[mem != ""].assign(_m=mem[mem != ""])
+                if not len(part):
+                    continue
+                one = part[part["dimn"] == "1"]
+                if len(one):                                  # 집중도 표 합계
+                    by = one.groupby("_m")["_v"].max()
+                    rec[nm + "_how"] = "주석 집중도 표"
+                else:                                         # 종목별 명세 합산 (가장 촘촘한 단계 = 행이 가장 많은 축 개수)
+                    part = part.drop_duplicates("segments")
+                    lvl = part["dimn"].value_counts().idxmax()
+                    by = part[part["dimn"] == lvl].groupby("_m")["_v"].sum()
+                    rec[nm + "_how"] = "공시 원문 투자명세"
+                rec[nm] = {k: float(v) for k, v in by.items() if k}
+            if "ind" in rec or "type" in rec:
                 numix[cik] = rec
 
     # ---- SOI: 업종·투자유형별 공정가치
@@ -331,10 +349,15 @@ def _merge_mix(soi: dict | None, nm: dict | None) -> dict:
         return m
     for key, table in (("ind", IND_MAP), ("type", TYPE_MAP)):
         raw = nm.get(key)
-        if raw and (m.get(key + "_cov") or 0) < 0.5 and nm["period"] >= (m.get("period") or "")[:7]:
+        if not raw or nm["period"] < (m.get("period") or "")[:7]:
+            continue
+        how = nm.get(key + "_how", "주석 집중도 표")
+        cov = 1.0 if how == "주석 집중도 표" or not m.get("total") else round(min(1.0, sum(raw.values()) / m["total"]), 3)
+        old = m.get(key + "_cov") if m.get(key) else 0
+        if cov > (old or 0) + 0.05:                     # 더 많이 분류된 쪽을 씀
             m[key] = _cats(raw, table)
-            m[key + "_cov"] = None
-            m[key + "_src"] = f"주석 집중도 표 ({nm['period']})"
+            m[key + "_cov"] = None if how == "주석 집중도 표" else cov
+            m[key + "_src"] = f"{how} ({nm['period']})"
             if key == "ind":
                 t = sum(raw.values())
                 m["raw"] = [[k, round(v / t, 4)] for k, v in sorted(raw.items(), key=lambda x: -x[1])[:15]]
@@ -472,7 +495,7 @@ def _summarize(items: list[dict]) -> list[str] | None:
         return cache.get("summary")
 
 
-SOI_VER = 4   # 업종·유형 분류 로직이 바뀌면 올려서 받은 파일을 다시 처리
+SOI_VER = 5   # 업종·유형 분류 로직이 바뀌면 올려서 받은 파일을 다시 처리
 
 
 def collect() -> dict:

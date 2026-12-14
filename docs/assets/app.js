@@ -623,14 +623,16 @@ function creditHtml() {
   const clo = cl.length ? `<div class="plan">${cl.map(c => `<div class="click" onclick="cloDetail()"><small>${esc(c.name)}</small><b>$${(c.last / 1000).toFixed(0)}B</b><small>전분기 <span class="${cls(c.qoq)}">${pct(c.qoq)}</span> · 1년 <span class="${cls(c.yoy)}">${pct(c.yoy)}</span> · ${esc(c.asof.slice(0, 7))}</small></div>`).join('')}</div>
       <div class="small dim">${esc(CL.source || '')} · 2~3개월 늦게 발표. 누르면 추이와 CLO ETF 자금흐름.</div>` : '<div class="small dim">CLO 자료 없음 (FRED)</div>';
   const nl = (N.items || []).slice(0, 10);
-  const news = `<div class="card" style="margin-top:12px"><h3>사모신용·BDC·CLO 뉴스 <span class="tag" style="color:var(--warn);border-color:var(--warn)">확실하지 않은 사실</span> <span class="small muted">최근 3일 헤드라인 · ${esc(N.asof || '-')}</span></h3>
+  const news = `<div style="margin-top:6px"><div class="small muted" style="margin-bottom:6px">최근 3일 헤드라인 · ${esc(N.asof || '-')}</div>
       ${(N.summary || []).length ? `<div class="note small" style="margin-bottom:8px"><b>요약</b> (AI가 헤드라인만 보고 정리 — 원문 확인 필요)<ul style="margin:4px 0 0 16px;padding:0">${N.summary.map(x => `<li>${esc(x)}</li>`).join('')}</ul></div>` : ''}
       ${nl.length ? nl.map(x => `<div style="padding:5px 0;border-top:1px solid var(--line)"><a href="${esc(x.link)}" target="_blank" rel="noopener">${esc(x.title)}</a> <span class="dim small">${esc(x.source)} · ${esc(x.time)}</span></div>`).join('') : '<div class="small dim">최근 3일 뉴스 없음</div>'}
       <div class="small dim" style="margin-top:6px">비상장 BDC 모집액·사모신용 펀드 자금처럼 유료 집계(Stanger·PitchBook 등)를 인용한 숫자는 공식 자료가 아닙니다.</div></div>`;
+  const warnTag = '<span class="tag" style="color:var(--warn);border-color:var(--warn)">확실하지 않은 사실</span>';
   return `<div class="card" style="margin-top:12px" id="creditbox"><h3>BDC·CLO·사모신용 크레딧 <span class="small muted">공식 자료: SEC·연준 · ETF 흐름은 위 '크레딧' 칸</span></h3>
-    <b class="small">신용 스프레드·대출 태도</b>${spH}
-    <b class="small" style="display:block;margin-top:12px">BDC 주당 순자산(NAV)</b>${bdc}
-    <b class="small" style="display:block;margin-top:12px">CLO 잔액</b>${clo}</div>${news}`;
+    <b class="small">신용 스프레드·대출 태도</b>${spH}</div>
+    ${sub('cr-bdc', `BDC 주당 순자산(NAV) · 업종별 대출 비중 <span class="dim small">${ok.length}곳</span>`, bdc, false)}
+    ${sub('cr-clo', 'CLO 잔액 · CLO ETF 흐름', clo, false)}
+    ${sub('cr-news', `사모신용·BDC·CLO 뉴스 ${warnTag}`, news, false)}`;
 }
 const covN = (c, w) => isNum(c) ? ` <span class="small" style="color:${c < 0.5 ? 'var(--warn)' : 'var(--sub)'}">· 분류된 ${Math.round(c * 100)}% 기준${c < 0.5 ? ` — 나머지는 회사가 표준 태그 없이 공시(${w} 원문 확인)` : ''}</span>` : '';
 function bdcDetail(i) {
