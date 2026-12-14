@@ -187,6 +187,8 @@ def _process(zf: zipfile.ZipFile, st: dict) -> None:
         return
     cc = _soi_cols(list(soi.columns))
     st["soi_cols"] = {k: v for k, v in cc.items() if v}
+    st["soi_dbg"] = {c: [round(float(soi[c].notna().mean()), 3)] + soi[c].dropna().astype(str).str[:90].drop_duplicates().head(4).tolist()
+                     for c in soi.columns}   # 열 구조 점검용 (채움 비율 + 예시)
     if not cc["fv"] or not cc["adsh"]:
         log.warning("BDC SOI 열을 못 찾음: %s", list(soi.columns)[:30])
         return
@@ -208,7 +210,10 @@ def _process(zf: zipfile.ZipFile, st: dict) -> None:
             continue
         tot = float(g["_fv"].sum())
         ind_raw = g.groupby(g[cc["ind"]].map(_member) if cc["ind"] else pd.Series("", index=g.index))["_fv"].sum()
-        typ_raw = g.groupby(g[cc["typ"]].map(_member) if cc["typ"] else pd.Series("", index=g.index))["_fv"].sum()
+        tkey = g[cc["typ"]].map(_member) if cc["typ"] else pd.Series("", index=g.index)
+        if cc["id"]:   # 유형 축이 비어 있으면 종목 설명('…, First lien senior secured loan')에서 유형을 읽음
+            tkey = tkey.where(tkey != "", g[cc["id"]].fillna("").astype(str))
+        typ_raw = g.groupby(tkey)["_fv"].sum()
         ind_cat, typ_cat = {}, {}
         for k, v in ind_raw.items():
             c = _classify(k, IND_MAP) if k else "미분류"
@@ -391,8 +396,13 @@ def _summarize(items: list[dict]) -> list[str] | None:
         return cache.get("summary")
 
 
+SOI_VER = 2   # 업종·유형 분류 로직이 바뀌면 올려서 받은 파일을 다시 처리
+
+
 def collect() -> dict:
     st = read_json(STATE, {}) or {}
+    if st.get("ver") != SOI_VER:
+        st.update({"ver": SOI_VER, "done": [], "mix": {}})
     st = safe(lambda: _bdc(st), st, "SEC BDC 자료") or st
     write_json(STATE, st)
     return {"bdc": safe(lambda: _bdc_view(st), {}, "BDC 요약") or {},
