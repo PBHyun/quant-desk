@@ -86,7 +86,8 @@ def _member(v) -> str:
     s = str(v or "").strip()
     if not s or s.lower() == "nan":
         return ""
-    s = s.split(";")[0].split("=")[-1]
+    s = s.split(";")[0].split("=")[-1].split("#")[-1]          # 확장 열거형(URL#멤버)
+    s = re.sub(r"\s*\[Member\]$", "", s)
     s = re.sub(r"\(.*?\)", "", s).split(":")[-1].strip()
     s = re.sub(r"(Sector)?Member$", "", s)
     if " " not in s:
@@ -137,7 +138,14 @@ def _soi_cols(cols) -> dict:
             if all(m in k for m in must) and not any(a in k for a in avoid):
                 return c
         return None
+    pick = lambda names: [c for n in names for c in cols if c == n]
     return {"ind": find("industry"), "typ": find("investmenttype"), "id": find("identifier"),
+            # 업종·유형은 회사마다 다른 열에 적음 → 앞에서부터 처음 채워진 값을 씀
+            "ind_all": pick(["Industry Sector Axis", "Investment, Industry Sector [Extensible Enumeration]",
+                             "InvestmentsClassificationByIndustry", "TypeOfIndustry", "Products and Services Axis"]),
+            "typ_all": pick(["Investment Type Axis", "Investment, Type [Extensible Enumeration]", "Lien Category Axis",
+                             "Financial Instrument Axis", "Asset Class Axis", "InvestmentSecondaryCategorization1",
+                             "Investment, Identifier Axis"]),
             "fv": find("fairvalue", avoid=("percent", "level", "change", "gain")) or find("fair"),
             "adsh": find("adsh"), "cik": find("cik"), "ddate": find("ddate"), "filed": find("filed"),
             "url": find("url")}
@@ -187,8 +195,7 @@ def _process(zf: zipfile.ZipFile, st: dict) -> None:
         return
     cc = _soi_cols(list(soi.columns))
     st["soi_cols"] = {k: v for k, v in cc.items() if v}
-    st["soi_dbg"] = {c: [round(float(soi[c].notna().mean()), 3)] + soi[c].dropna().astype(str).str[:90].drop_duplicates().head(4).tolist()
-                     for c in soi.columns}   # 열 구조 점검용 (채움 비율 + 예시)
+    st.pop("soi_dbg", None)
     if not cc["fv"] or not cc["adsh"]:
         log.warning("BDC SOI 열을 못 찾음: %s", list(soi.columns)[:30])
         return
@@ -209,11 +216,15 @@ def _process(zf: zipfile.ZipFile, st: dict) -> None:
         if cur and (cur["period"], cur["filed"]) >= (d, filed):
             continue
         tot = float(g["_fv"].sum())
-        ind_raw = g.groupby(g[cc["ind"]].map(_member) if cc["ind"] else pd.Series("", index=g.index))["_fv"].sum()
-        tkey = g[cc["typ"]].map(_member) if cc["typ"] else pd.Series("", index=g.index)
-        if cc["id"]:   # 유형 축이 비어 있으면 종목 설명('…, First lien senior secured loan')에서 유형을 읽음
-            tkey = tkey.where(tkey != "", g[cc["id"]].fillna("").astype(str))
-        typ_raw = g.groupby(tkey)["_fv"].sum()
+        def first(cols, ok=lambda x: True):
+            k = pd.Series("", index=g.index)
+            for c in cols:
+                v = g[c].map(_member)
+                k = k.where(k != "", v.where(v.map(ok), ""))
+            return k
+        ind_raw = g.groupby(first(cc["ind_all"]))["_fv"].sum()
+        # 유형: 현금 줄 등 유형과 무관한 값은 건너뜀 (분류표에 걸리는 값만)
+        typ_raw = g.groupby(first(cc["typ_all"], lambda x: bool(x) and _classify(x, TYPE_MAP) != "기타"))["_fv"].sum()
         ind_cat, typ_cat = {}, {}
         for k, v in ind_raw.items():
             c = _classify(k, IND_MAP) if k else "미분류"
@@ -221,9 +232,12 @@ def _process(zf: zipfile.ZipFile, st: dict) -> None:
         for k, v in typ_raw.items():
             c = _classify(k, TYPE_MAP) if k else "미분류"
             typ_cat[c] = typ_cat.get(c, 0) + float(v)
+        ti = sum(v for k, v in ind_cat.items() if k != "미분류")
+        tt = sum(v for k, v in typ_cat.items() if k != "미분류")
         rec = {"period": d, "filed": filed, "total": tot, "n": int(len(g)),
-               "ind": {k: round(v / tot, 4) for k, v in ind_cat.items()},
-               "type": {k: round(v / tot, 4) for k, v in typ_cat.items()}}
+               "ind_cov": round(ti / tot, 3), "type_cov": round(tt / tot, 3),   # 표준 태그로 분류된 비중 (나머지는 공시 원문 확인)
+               "ind": {k: round(v / ti, 4) for k, v in ind_cat.items() if k != "미분류"} if ti else {},
+               "type": {k: round(v / tt, 4) for k, v in typ_cat.items() if k != "미분류"} if tt else {}}
         if cik in targets:
             raw = ind_raw[ind_raw.index != ""].sort_values(ascending=False)
             rec["raw"] = [[k, round(float(v) / tot, 4)] for k, v in raw.head(15).items()]
@@ -286,7 +300,7 @@ def _bdc_view(st: dict) -> dict:
                      "qoq": last / prev - 1 if prev else None, "yoy": last / yago - 1 if yago else None,
                      "price": px.get(t), "p_nav": px.get(t) / last if px.get(t) and last else None,
                      "net_assets": (na.get(cik) or {}).get(ser[-1][0]), "series": ser,
-                     "mix": {k: mx.get(k) for k in ("period", "filed", "total", "n", "ind", "type", "raw", "url")} if mx else None})
+                     "mix": {k: mx.get(k) for k in ("period", "filed", "total", "n", "ind", "type", "ind_cov", "type_cov", "raw", "url")} if mx else None})
     # 전체 BDC 합계: 회사별 최신 SOI 를 공정가치로 가중 합산, 순자산은 분기말 합계
     agg_i, agg_t, tot, n, per = {}, {}, 0.0, 0, []
     latest = max((m["period"] for m in mix.values()), default="")
@@ -298,9 +312,9 @@ def _bdc_view(st: dict) -> dict:
         tot += m["total"]
         per.append(m["period"])
         for k, v in m["ind"].items():
-            agg_i[k] = agg_i.get(k, 0) + v * m["total"]
+            agg_i[k] = agg_i.get(k, 0) + v * m["total"] * m.get("ind_cov", 1)
         for k, v in m["type"].items():
-            agg_t[k] = agg_t.get(k, 0) + v * m["total"]
+            agg_t[k] = agg_t.get(k, 0) + v * m["total"] * m.get("type_cov", 1)
     tot_na = {}
     for ser in na.values():
         for d, v in ser.items():
@@ -308,8 +322,9 @@ def _bdc_view(st: dict) -> dict:
                 tot_na[d] = tot_na.get(d, 0) + v
     tot_na = sorted(tot_na.items())[-12:]
     allv = {"n": n, "total": tot, "period_min": min(per) if per else None, "period_max": max(per) if per else None,
-            "ind": {k: round(v / tot, 4) for k, v in agg_i.items()} if tot else {},
-            "type": {k: round(v / tot, 4) for k, v in agg_t.items()} if tot else {},
+            "ind": {k: round(v / sum(agg_i.values()), 4) for k, v in agg_i.items()} if agg_i else {},
+            "type": {k: round(v / sum(agg_t.values()), 4) for k, v in agg_t.items()} if agg_t else {},
+            "ind_cov": round(sum(agg_i.values()) / tot, 3) if tot else None, "type_cov": round(sum(agg_t.values()) / tot, 3) if tot else None,
             "net_assets": tot_na[:-1] if len(tot_na) > 1 else tot_na}   # 마지막 분기는 공시 덜 모였을 수 있어 제외
     return {"rows": rows, "all": allv, "files": len(st.get("done", [])), "pending": len(st.get("pending", [])),
             "source": "SEC BDC Data Sets (DERA, XBRL 공시 원자료)"}
@@ -396,7 +411,7 @@ def _summarize(items: list[dict]) -> list[str] | None:
         return cache.get("summary")
 
 
-SOI_VER = 2   # 업종·유형 분류 로직이 바뀌면 올려서 받은 파일을 다시 처리
+SOI_VER = 3   # 업종·유형 분류 로직이 바뀌면 올려서 받은 파일을 다시 처리
 
 
 def collect() -> dict:

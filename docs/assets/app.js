@@ -632,13 +632,14 @@ function creditHtml() {
     <b class="small" style="display:block;margin-top:12px">BDC 주당 순자산(NAV)</b>${bdc}
     <b class="small" style="display:block;margin-top:12px">CLO 잔액</b>${clo}</div>${news}`;
 }
+const covN = (c, w) => isNum(c) ? ` <span class="small" style="color:${c < 0.5 ? 'var(--warn)' : 'var(--sub)'}">· 분류된 ${Math.round(c * 100)}% 기준${c < 0.5 ? ` — 나머지는 회사가 표준 태그 없이 공시(${w} 원문 확인)` : ''}</span>` : '';
 function bdcDetail(i) {
   const B = D.sum?.flows?.credit?.bdc || {};
   if (i < 0) {
     const A = B.all || {};
     return openModal(`<h3>BDC 전체 <span class="muted small">SEC 신고 ${A.n}개사 · 공시 기준 ${esc(A.period_min || '')}~${esc(A.period_max || '')}</span></h3>
       <div class="plan"><div><small>투자 공정가치 합계</small><b>${fbn(A.total)}</b></div>${(A.net_assets || []).length ? `<div><small>순자산 합계 (${esc(A.net_assets[A.net_assets.length - 1][0])})</small><b>${fbn(A.net_assets[A.net_assets.length - 1][1])}</b></div>` : ''}</div>
-      <div class="grid g2" style="align-items:start"><div><b class="small">업종별 대출 비중</b>${mixBars(A.ind)}</div><div><b class="small">투자 유형</b>${mixBars(A.type, 'var(--accent2)')}</div></div>
+      <div class="grid g2" style="align-items:start"><div><b class="small">업종별 대출 비중</b>${covN(A.ind_cov, '각 사')}${mixBars(A.ind)}</div><div><b class="small">투자 유형</b>${covN(A.type_cov, '각 사')}${mixBars(A.type, 'var(--accent2)')}</div></div>
       <b class="small" style="display:block;margin-top:10px">BDC 전체 순자산 합계 ($B, 분기말)</b><div id="bdcc" class="chart sm" style="height:180px"></div>
       <div class="small dim">회사별 가장 최근 투자 명세를 공정가치로 가중 합산. 업종 이름은 회사마다 표기가 달라 키워드로 묶었습니다(미분류·기타 포함).</div>`,
       () => (A.net_assets || []).length && lwcLines($('#bdcc'), [{points: A.net_assets.map(([d, v]) => [d, Math.round(v / 1e8) / 10])}]));
@@ -649,7 +650,7 @@ function bdcDetail(i) {
     <div class="plan"><div><small>주당 NAV</small><b>$${r.nav.toFixed(2)}</b></div><div><small>전분기</small><b class="${cls(r.qoq)}">${pct(r.qoq)}</b></div><div><small>1년</small><b class="${cls(r.yoy)}">${pct(r.yoy)}</b></div>
       <div><small>주가 / P/NAV</small><b>${isNum(r.price) ? '$' + r.price.toFixed(2) : '-'} <span class="small">${isNum(r.p_nav) ? r.p_nav.toFixed(2) + '배' : ''}</span></b></div><div><small>순자산</small><b>${fbn(r.net_assets)}</b></div></div>
     <div id="bdcc" class="chart sm" style="height:180px"></div>
-    ${m.ind ? `<div class="grid g2" style="align-items:start;margin-top:10px"><div><b class="small">업종별 대출 비중 <span class="dim">(${esc(m.period)} 명세 ${m.n}건 · ${fbn(m.total)})</span></b>${mixBars(m.ind)}</div><div><b class="small">투자 유형</b>${mixBars(m.type, 'var(--accent2)')}</div></div>
+    ${m.period ? `<div class="grid g2" style="align-items:start;margin-top:10px"><div><b class="small">업종별 대출 비중 <span class="dim">(${esc(m.period)} 명세 ${m.n}건 · ${fbn(m.total)})</span></b>${covN(m.ind_cov, '공시')}${mixBars(m.ind)}</div><div><b class="small">투자 유형</b>${covN(m.type_cov, '공시')}${mixBars(m.type, 'var(--accent2)')}</div></div>
       ${(m.raw || []).length ? `<details style="margin-top:8px"><summary class="small">공시 원래 업종 이름 (상위 15)</summary>${m.raw.map(([k, v]) => `<div class="comp" style="grid-template-columns:1fr 56px"><span class="small">${esc(k)}</span><b class="num small">${(v * 100).toFixed(1)}%</b></div>`).join('')}</details>` : ''}
       ${m.url ? `<div class="small" style="margin-top:6px"><a href="${esc(m.url)}" target="_blank" rel="noopener">원 공시 보기 (SEC)</a></div>` : ''}` : '<div class="small dim">투자 명세(SOI) 자료 없음</div>'}`,
     () => lwcLines($('#bdcc'), [{points: r.series}]));
