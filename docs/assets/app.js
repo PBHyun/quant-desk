@@ -584,6 +584,7 @@ function flowsHtml() {
     ${sig ? `<div class="g22" style="margin-bottom:12px">${sig}</div>` : ''}
     ${kr}${krm}
     ${route}<div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(250px,1fr))">${tiles}</div>
+    ${creditHtml()}
     ${sub('ici', '美 펀드 흐름 · MMF · CFTC 레버리지 펀드 포지션', `<div class="grid g2"><div class="card"><h3>ICI 주간 펀드·ETF 순유출입 <span class="small muted">장기 뮤추얼펀드 + ETF 합산 추정${I.combined_src ? ' · ' + esc(I.combined_src) : ''}</span></h3>${ici}${I.upload?.stale ? `<div class="small" style="color:var(--bad)">⚠ 집 PC 업로드가 10일 넘게 없음${I.upload.last ? ' (마지막 ' + esc(I.upload.last) + ')' : ''} — 표 숫자는 이전 기록. PC의 ici_upload.log 확인</div>` : ''}${(I.errors || []).length ? `<div class="small dim">${I.errors.map(esc).join(' · ')}</div>` : ''}</div>
       <div class="card"><h3>美 MMF 잔고 <span class="small muted">${esc(M.src || 'ICI 주간')} · 대기자금</span></h3>${mmf}${ofr}</div></div>
     <div class="card" style="margin-top:12px"><h3>CFTC 레버리지 펀드 포지션 <span class="small muted">헤지펀드·CTA (TFF, 선물)</span></h3>${cft}</div>`, false)}`;
@@ -594,6 +595,76 @@ function flowsHtml() {
     if (K.credit && $('#krcrd')) lwcLines($('#krcrd'), [{points: K.credit.series}]);
   };
   return {h, after};
+}
+/* ---------------- 크레딧: BDC·CLO·사모신용 (자금흐름 '크레딧' 칸과 함께) ---------------- */
+const fbn = v => isNum(v) ? (Math.abs(v) >= 1e12 ? '$' + (v / 1e12).toFixed(2) + 'T' : '$' + (v / 1e9).toFixed(1) + 'B') : '-';
+function mixBars(o, color = 'var(--accent)') {
+  const xs = Object.entries(o || {}).filter(([, v]) => isNum(v) && v > 0).sort((a, b) => (['기타', '미분류'].includes(a[0]) - ['기타', '미분류'].includes(b[0])) || b[1] - a[1]);
+  if (!xs.length) return '<div class="small dim">자료 없음</div>';
+  const mx = Math.max(...xs.map(x => x[1]));
+  return xs.map(([k, v]) => `<div class="comp" style="grid-template-columns:120px 1fr 56px"><span>${esc(k)}</span><span>${bar(v * 100 / mx, color)}</span><b class="num small">${(v * 100).toFixed(1)}%</b></div>`).join('');
+}
+function creditHtml() {
+  const CR = D.sum?.flows?.credit; if (!CR) return '';
+  const cards = D.macro?.cards || {}, B = CR.bdc || {}, CL = CR.clo || {}, N = CR.news || {};
+  const sp = (CR.spread_keys || []).map(k => cards[k]).filter(Boolean);
+  const spH = sp.length ? `<div class="plan">${sp.map(c => { const q = c.key === 'SLOOS', ch = q ? c.chg3m : c.chg1m;
+      return `<div class="click" onclick="macroChart('${c.key}')"><small>${esc(c.name)}</small><b>${c.last.toFixed(2)}%</b><small>${q ? '전분기' : '1개월'} <span class="${cls(ch)}">${isNum(ch) ? (q ? sgn(ch, 1) + '%p' : sgn(ch * 100, 0) + 'bp') : '-'}</span> · ${esc(c.date)}</small></div>`; }).join('')}</div>
+    <div class="small dim">스프레드(OAS)가 벌어지면(빨강) 신용 위험 회피. SLOOS = 기업대출 기준을 강화한 은행 비율(분기) — 높을수록 돈줄이 마름. 누르면 차트.</div>` : '<div class="small dim">스프레드 자료 없음 (FRED)</div>';
+  const R = B.rows || [], ok = R.filter(r => r.ok), A = B.all || {};
+  const bdc = ok.length ? `<div class="tablewrap"><table><thead><tr><th class="l">BDC</th><th>주당 NAV<br><span class="dim small">전분기</span></th><th>P/NAV<br><span class="dim small">1년</span></th><th>추이</th></tr></thead><tbody>
+      ${R.map((r, i) => r.ok ? `<tr onclick="bdcDetail(${i})" style="cursor:pointer"><td class="l"><b>${esc(r.ticker)}</b> <span class="small muted">${esc(r.name)}</span><br><span class="dim small">${esc(r.asof)} 기준</span></td>
+        <td class="num">$${r.nav.toFixed(2)}<br><span class="small ${cls(r.qoq)}">${pct(r.qoq)}</span></td>
+        <td class="num"><span style="${isNum(r.p_nav) && (r.p_nav < 0.9 || r.p_nav > 1.15) ? 'color:var(--warn)' : ''}">${isNum(r.p_nav) ? r.p_nav.toFixed(2) + '배' : '-'}</span><br><span class="small ${cls(r.yoy)}">${pct(r.yoy)}</span></td><td style="width:70px">${spark(r.series)}</td></tr>` : '').join('')}
+      ${A.n ? `<tr onclick="bdcDetail(-1)" style="cursor:pointer"><td class="l"><b>BDC 전체</b><br><span class="small muted">SEC 신고 ${A.n}개사</span></td><td class="num" colspan="2">투자 ${fbn(A.total)}${(A.net_assets || []).length ? '<br><span class="small">순자산 ' + fbn(A.net_assets[A.net_assets.length - 1][1]) + '</span>' : ''}</td><td style="width:70px">${spark(A.net_assets)}</td></tr>` : ''}</tbody></table></div>
+      <div class="small dim">행을 누르면 업종별·투자유형별 대출 비중. P/NAV 1배 미만 = 순자산보다 싸게 거래(시장이 대출 부실을 의심). ${esc(B.source || '')} · 분기 공시라 1~2개월 늦음${B.pending ? ` · 과거 자료 받는 중(남은 파일 ${B.pending}개)` : ''}</div>`
+    : `<div class="empty">BDC 자료 받는 중 — SEC 파일을 몇 번의 정기 실행에 나눠 받습니다${B.pending ? ` (남은 파일 ${B.pending}개)` : ''}</div>`;
+  const cl = ['clo_liab', 'clo_loans'].map(k => CL[k]).filter(Boolean);
+  const clo = cl.length ? `<div class="plan">${cl.map(c => `<div class="click" onclick="cloDetail()"><small>${esc(c.name)}</small><b>$${(c.last / 1000).toFixed(0)}B</b><small>전분기 <span class="${cls(c.qoq)}">${pct(c.qoq)}</span> · 1년 <span class="${cls(c.yoy)}">${pct(c.yoy)}</span> · ${esc(c.asof.slice(0, 7))}</small></div>`).join('')}</div>
+      <div class="small dim">${esc(CL.source || '')} · 2~3개월 늦게 발표. 누르면 추이와 CLO ETF 자금흐름.</div>` : '<div class="small dim">CLO 자료 없음 (FRED)</div>';
+  const nl = (N.items || []).slice(0, 10);
+  const news = `<div class="card" style="margin-top:12px"><h3>사모신용·BDC·CLO 뉴스 <span class="tag" style="color:var(--warn);border-color:var(--warn)">확실하지 않은 사실</span> <span class="small muted">최근 3일 헤드라인 · ${esc(N.asof || '-')}</span></h3>
+      ${(N.summary || []).length ? `<div class="note small" style="margin-bottom:8px"><b>요약</b> (AI가 헤드라인만 보고 정리 — 원문 확인 필요)<ul style="margin:4px 0 0 16px;padding:0">${N.summary.map(x => `<li>${esc(x)}</li>`).join('')}</ul></div>` : ''}
+      ${nl.length ? nl.map(x => `<div style="padding:5px 0;border-top:1px solid var(--line)"><a href="${esc(x.link)}" target="_blank" rel="noopener">${esc(x.title)}</a> <span class="dim small">${esc(x.source)} · ${esc(x.time)}</span></div>`).join('') : '<div class="small dim">최근 3일 뉴스 없음</div>'}
+      <div class="small dim" style="margin-top:6px">비상장 BDC 모집액·사모신용 펀드 자금처럼 유료 집계(Stanger·PitchBook 등)를 인용한 숫자는 공식 자료가 아닙니다.</div></div>`;
+  return `<div class="card" style="margin-top:12px" id="creditbox"><h3>BDC·CLO·사모신용 크레딧 <span class="small muted">공식 자료: SEC·연준 · ETF 흐름은 위 '크레딧' 칸</span></h3>
+    <b class="small">신용 스프레드·대출 태도</b>${spH}
+    <b class="small" style="display:block;margin-top:12px">BDC 주당 순자산(NAV)</b>${bdc}
+    <b class="small" style="display:block;margin-top:12px">CLO 잔액</b>${clo}</div>${news}`;
+}
+function bdcDetail(i) {
+  const B = D.sum?.flows?.credit?.bdc || {};
+  if (i < 0) {
+    const A = B.all || {};
+    return openModal(`<h3>BDC 전체 <span class="muted small">SEC 신고 ${A.n}개사 · 공시 기준 ${esc(A.period_min || '')}~${esc(A.period_max || '')}</span></h3>
+      <div class="plan"><div><small>투자 공정가치 합계</small><b>${fbn(A.total)}</b></div>${(A.net_assets || []).length ? `<div><small>순자산 합계 (${esc(A.net_assets[A.net_assets.length - 1][0])})</small><b>${fbn(A.net_assets[A.net_assets.length - 1][1])}</b></div>` : ''}</div>
+      <div class="grid g2" style="align-items:start"><div><b class="small">업종별 대출 비중</b>${mixBars(A.ind)}</div><div><b class="small">투자 유형</b>${mixBars(A.type, 'var(--accent2)')}</div></div>
+      <b class="small" style="display:block;margin-top:10px">BDC 전체 순자산 합계 ($B, 분기말)</b><div id="bdcc" class="chart sm" style="height:180px"></div>
+      <div class="small dim">회사별 가장 최근 투자 명세를 공정가치로 가중 합산. 업종 이름은 회사마다 표기가 달라 키워드로 묶었습니다(미분류·기타 포함).</div>`,
+      () => (A.net_assets || []).length && lwcLines($('#bdcc'), [{points: A.net_assets.map(([d, v]) => [d, Math.round(v / 1e8) / 10])}]));
+  }
+  const r = (B.rows || [])[i]; if (!r) return;
+  const m = r.mix || {};
+  openModal(`<h3>${esc(r.ticker)} · ${esc(r.name)} <span class="muted small">SEC BDC Data Sets · ${esc(r.asof)}</span></h3>
+    <div class="plan"><div><small>주당 NAV</small><b>$${r.nav.toFixed(2)}</b></div><div><small>전분기</small><b class="${cls(r.qoq)}">${pct(r.qoq)}</b></div><div><small>1년</small><b class="${cls(r.yoy)}">${pct(r.yoy)}</b></div>
+      <div><small>주가 / P/NAV</small><b>${isNum(r.price) ? '$' + r.price.toFixed(2) : '-'} <span class="small">${isNum(r.p_nav) ? r.p_nav.toFixed(2) + '배' : ''}</span></b></div><div><small>순자산</small><b>${fbn(r.net_assets)}</b></div></div>
+    <div id="bdcc" class="chart sm" style="height:180px"></div>
+    ${m.ind ? `<div class="grid g2" style="align-items:start;margin-top:10px"><div><b class="small">업종별 대출 비중 <span class="dim">(${esc(m.period)} 명세 ${m.n}건 · ${fbn(m.total)})</span></b>${mixBars(m.ind)}</div><div><b class="small">투자 유형</b>${mixBars(m.type, 'var(--accent2)')}</div></div>
+      ${(m.raw || []).length ? `<details style="margin-top:8px"><summary class="small">공시 원래 업종 이름 (상위 15)</summary>${m.raw.map(([k, v]) => `<div class="comp" style="grid-template-columns:1fr 56px"><span class="small">${esc(k)}</span><b class="num small">${(v * 100).toFixed(1)}%</b></div>`).join('')}</details>` : ''}
+      ${m.url ? `<div class="small" style="margin-top:6px"><a href="${esc(m.url)}" target="_blank" rel="noopener">원 공시 보기 (SEC)</a></div>` : ''}` : '<div class="small dim">투자 명세(SOI) 자료 없음</div>'}`,
+    () => lwcLines($('#bdcc'), [{points: r.series}]));
+}
+function cloDetail() {
+  const F = D.sum?.flows || {}, CL = F.credit?.clo || {};
+  const bk = (F.etf?.buckets || []).filter(b => ['clo_aaa', 'clo_bbb', 'loan'].includes(b.key));
+  openModal(`<h3>CLO 상세 <span class="muted small">${esc(CL.source || '')}</span></h3>
+    <b class="small">잔액 추이 ($B)</b> <span class="small" style="color:#7c9cff">■ CLO 채권 잔액</span> <span class="small" style="color:#8b94a7">■ CLO 보유 미국 기업대출</span>
+    <div id="cloc" class="chart sm" style="height:200px"></div>
+    <b class="small" style="display:block;margin-top:10px">CLO·레버리지론 ETF 자금흐름 (ETF 설정·환매)</b>
+    ${bk.map(b => b.ok ? `<div style="display:grid;grid-template-columns:1fr 90px;gap:6px;align-items:center;padding:6px 0;border-top:1px solid var(--line)"><div><b>${esc(b.name)}</b> <span class="dim small">${b.tickers.join('·')}</span><div class="small">4주 ${bn(b.f4w)} · 1주 ${bn(b.f1w)} · 13주 ${bn(b.f13w)}</div></div><div>${bars(b.weekly)}</div></div>`
+      : `<div class="small dim" style="padding:6px 0;border-top:1px solid var(--line)">${esc(b.name)} — ${b.pending ? '매일 기록 쌓는 중' : '자료 없음'}</div>`).join('')}
+    <div class="note small" style="margin-top:10px">CLO의 업종별 대출 비중은 무료 공식 자료가 없습니다(트러스티 보고서·Intex 등 유료). 대신 AAA(JAAA)와 BBB(JBBB) ETF 자금 방향 차이로 투자자들이 위험을 어느 쪽으로 지는지 봅니다. Z.1 잔액은 해외(케이맨) 발행분이며, 일부 항목은 연준이 대출 자료로 추정한 값입니다.</div>`,
+    () => lwcLines($('#cloc'), ['clo_liab', 'clo_loans'].filter(k => CL[k]).map(k => ({points: CL[k].series}))));
 }
 function cftcChart(i) {
   const r = D.sum?.flows?.cftc?.rows?.[i]; if (!r) return;

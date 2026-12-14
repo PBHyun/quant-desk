@@ -28,6 +28,10 @@ ETF_BUCKETS = [
     ("em_eq", "이머징 주식", ["EEM", "VWO"], "risk"),
     ("kr_eq", "한국 주식(EWY)", ["EWY"], "risk"),
     ("hy", "하이일드 채권", ["HYG", "JNK"], "credit"),
+    ("loan", "레버리지론", ["BKLN", "SRLN"], "credit"),
+    ("clo_aaa", "CLO AAA", ["JAAA"], "credit"),
+    ("clo_bbb", "CLO BBB", ["JBBB"], "credit"),
+    ("bdc", "BDC (상장 BDC 묶음)", ["BIZD"], "credit"),
     ("ig", "종합·투자등급 채권", ["AGG", "BND", "LQD"], "safe"),
     ("ust_long", "美 장기국채", ["TLT"], "safe"),
     ("cash", "초단기국채(현금성)", ["SGOV", "BIL", "SHV"], "cash"),
@@ -625,6 +629,8 @@ def collect() -> dict:
     ic = safe(ici, {}, "ICI") or {}
     cf = safe(cftc, {}, "CFTC") or {}
     kr = safe(kofia, {}, "금투협") if os.environ.get("DATA_GO_KR_KEY") else {}
-    return {"etf": etf, "ici": ic, "cftc": cf, "kr": kr or {}, "signals": signals(etf, ic, cf, kr),
+    import data_credit
+    credit = safe(data_credit.collect, {}, "BDC·CLO 크레딧") or {}
+    return {"credit": credit, "etf": etf, "ici": ic, "cftc": cf, "kr": kr or {}, "signals": signals(etf, ic, cf, kr),
             "notes": "ETF 순유입 = 상장주식수 변화 × 종가 추정(설정·환매). MMF는 구조적 증가 추세라 13주 평균 대비 변화로 판단. "
                      "CFTC는 매주 화요일 기준·금요일 공표, '레버리지 펀드' = 헤지펀드·CTA 등."}
