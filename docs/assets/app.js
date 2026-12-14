@@ -186,7 +186,7 @@ function viewMacro() {
     const cs = Object.values(cards).filter(c => c.group === g);
     if (!cs.length) continue;
     // 경제지표·변동성은 아래 Macro Insight 섹션(해석·다음 발표 포함)과 겹치므로, 그쪽을 불러오면 숨김
-    mk += `<div class="${['경제지표', '변동성·심리'].includes(g) ? 'mmdup' : ''}"><h3 style="margin:14px 0 8px">${g}</h3><div class="grid gcards">${cs.map(mcard).join('')}</div></div>`;
+    mk += `<div class="${['경제지표', '변동성·심리'].includes(g) ? 'mmdup' : ''}">${sub('mk-' + groups.indexOf(g), `${g} <span class="dim small">${cs.length}개</span>`, `<div class="grid gcards" style="margin-top:8px">${cs.map(mcard).join('')}</div>`, false)}</div>`;
   }
   const F = flowsHtml();
   $('#app').innerHTML = `<h2>시황</h2>
@@ -585,12 +585,12 @@ function flowsHtml() {
     ${kr}${krm}
     ${route}<div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(250px,1fr))">${tiles}</div>
     ${creditHtml()}
-    ${sub('ici', '美 펀드 흐름 · MMF · CFTC 레버리지 펀드 포지션', `<div class="grid g2"><div class="card"><h3>ICI 주간 펀드·ETF 순유출입 <span class="small muted">장기 뮤추얼펀드 + ETF 합산 추정${I.combined_src ? ' · ' + esc(I.combined_src) : ''}</span></h3>${ici}${I.upload?.stale ? `<div class="small" style="color:var(--bad)">⚠ 집 PC 업로드가 10일 넘게 없음${I.upload.last ? ' (마지막 ' + esc(I.upload.last) + ')' : ''} — 표 숫자는 이전 기록. PC의 ici_upload.log 확인</div>` : ''}${(I.errors || []).length ? `<div class="small dim">${I.errors.map(esc).join(' · ')}</div>` : ''}</div>
+    ${sub('usflow', '美 펀드 흐름 · MMF · CFTC 레버리지 펀드 포지션', `<div class="grid g2"><div class="card"><h3>ICI 주간 펀드·ETF 순유출입 <span class="small muted">장기 뮤추얼펀드 + ETF 합산 추정${I.combined_src ? ' · ' + esc(I.combined_src) : ''}</span></h3>${ici}${I.upload?.stale ? `<div class="small" style="color:var(--bad)">⚠ 집 PC 업로드가 10일 넘게 없음${I.upload.last ? ' (마지막 ' + esc(I.upload.last) + ')' : ''} — 표 숫자는 이전 기록. PC의 ici_upload.log 확인</div>` : ''}${(I.errors || []).length ? `<div class="small dim">${I.errors.map(esc).join(' · ')}</div>` : ''}</div>
       <div class="card"><h3>美 MMF 잔고 <span class="small muted">${esc(M.src || 'ICI 주간')} · 대기자금</span></h3>${mmf}${ofr}</div></div>
-    <div class="card" style="margin-top:12px"><h3>CFTC 레버리지 펀드 포지션 <span class="small muted">헤지펀드·CTA (TFF, 선물)</span></h3>${cft}</div>`, false)}`;
+    <div class="card" style="margin-top:12px"><h3>CFTC 레버리지 펀드 포지션 <span class="small muted">헤지펀드·CTA (TFF, 선물)</span></h3>${cft}</div>`, true)}`;
   const after = () => {
     const drawMmf = () => { if (mt.length && $('#mmfc') && !$('#mmfc').dataset.done) { $('#mmfc').dataset.done = 1; lwcLines($('#mmfc'), [{points: (M.dates || []).map((d, i) => [d, M.total[i]])}]); } };
-    const ic = $('#s-ici'); if (ic) { if (ic.open) drawMmf(); ic.addEventListener('toggle', () => ic.open && drawMmf()); }
+    const ic = $('#s-usflow'); if (ic) { if (ic.open) drawMmf(); ic.addEventListener('toggle', () => ic.open && drawMmf()); }
     if (K.deposit && $('#krdep')) lwcLines($('#krdep'), [{points: K.deposit.series}]);
     if (K.credit && $('#krcrd')) lwcLines($('#krcrd'), [{points: K.credit.series}]);
   };
