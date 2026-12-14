@@ -506,6 +506,15 @@ KRX_W = 7   # krx_flows.json 하루·종목 기록 칸 수
 _KRXF_LOCK = threading.Lock()   # bulk() 가 여러 스레드로 flows_one 을 부르므로 일괄 수집은 한 번만
 
 
+def _flow_watch_codes() -> set:
+    """config/flow_watch_codes.txt — 장기(최대 270거래일) 수급 이력을 보존할 종목코드."""
+    p = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "config", "flow_watch_codes.txt")
+    if not os.path.exists(p):
+        return set()
+    with open(p, encoding="utf-8") as f:
+        return {ln.split("#")[0].strip() for ln in f if ln.split("#")[0].strip()}
+
+
 def _krx_build() -> dict:
     """KRX 정보데이터시스템(로그인 필요, pykrx) 투자자별 순매수: 하루·시장·투자자당 1회 호출로 전 종목을 받아
     state/krx_flows.json 에 누적. GitHub Secrets 에 KRX_ID·KRX_PW 가 있을 때만 동작."""
@@ -549,6 +558,11 @@ def _krx_build_inner() -> dict:
     now = now_kst()
     end = now.date() if now.hour >= 17 else now.date() - timedelta(days=1)   # 장 마감 집계 후(17시 이후)만 당일 포함
     want = [end - timedelta(days=i) for i in range(0, 90 if not days else 14)]
+    # 장기 보존 종목(config/flow_watch_codes.txt)이 있으면 약 1년(380일)까지 빈 날짜를 거슬러 채움(실행당 상한은 아래 30일 그대로)
+    if days and _flow_watch_codes():
+        have_n = sum(1 for v in days.values() if v)
+        if have_n < 260:
+            want += [end - timedelta(days=i) for i in range(14, 380)]
     # 대금·기관 세부(연기금·투신·사모) 칸이 없는 예전 기록도 다시 받아 채움(실행당 15일). 최근 날짜부터
     no_amt = sorted((k for k, v in days.items() if v and len(next(iter(v.values()))) < KRX_W), reverse=True)
     want = [d for d in want if d.weekday() < 5 and d.isoformat() not in days]
@@ -601,7 +615,9 @@ def _krx_build_inner() -> dict:
         except Exception as e:  # noqa: BLE001
             log.warning("KRX 외국인 보유율 실패: %s", str(e)[:150])
     keep = sorted(days)[-130:]
-    days = {k: days[k] for k in keep}
+    watch = _flow_watch_codes()
+    old = sorted(days)[-270:-130] if watch else []
+    days = {**{k: {c: v for c, v in (days[k] or {}).items() if c in watch} for k in old}, **{k: days[k] for k in keep}}
     write_json(path, {"updated": now.isoformat(timespec="minutes"), "days": days, "ratio": ratio, "ratio_date": rdate})
     data = _krx_rows_from(days, ratio, rdate)
     n_days = sum(1 for v in days.values() if v)
