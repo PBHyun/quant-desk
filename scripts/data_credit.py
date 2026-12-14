@@ -171,8 +171,13 @@ def _process(zf: zipfile.ZipFile, st: dict) -> None:
     # ---- NUM: 주당 NAV·순자산 (차원 없는 값만)
     nav, na = st.setdefault("nav", {}), st.setdefault("na", {})
     filed_of = st.setdefault("_filed", {})          # (cik|ddate|tag) → filed (정정 공시는 나중 것 우선)
-    it = _read_tsv(zf, "num", usecols={"adsh", "tag", "ddate", "uom", "segments", "value", "qtrs"}, chunks=True)
+    it = _read_tsv(zf, "num", usecols={"adsh", "tag", "ddate", "uom", "segments", "value", "qtrs", "dimn"}, chunks=True)
+    seg_rows = []
     for ch in it or []:
+        # 업종·유형별 공정가치 합계 (주석의 집중도 표): 축 하나짜리 InvestmentOwnedAtFairValue — 회사 고유 축도 여기엔 남아 있음
+        sg = ch[(ch["tag"] == "InvestmentOwnedAtFairValue") & (ch["dimn"].fillna("") == "1")]
+        if len(sg):
+            seg_rows.append(sg[sg["segments"].fillna("").str.contains(r"industr|sector|investmenttype|lien", case=False, regex=True)])
         ch = ch[ch["tag"].isin(["NetAssetValuePerShare", "AssetsNet"]) & (ch["segments"].fillna("") == "")]
         if "qtrs" in ch:
             ch = ch[ch["qtrs"].fillna("0") == "0"]   # 시점 값만
@@ -188,6 +193,34 @@ def _process(zf: zipfile.ZipFile, st: dict) -> None:
                 continue
             filed_of[key] = filed
             (nav if r["tag"] == "NetAssetValuePerShare" else na).setdefault(cik, {})[d] = float(v)
+
+    # ---- NUM 집중도 표 → 회사별 최신 업종·유형 합계
+    numix = st.setdefault("numix", {})
+    if seg_rows:
+        sg = pd.concat(seg_rows)
+        sg["_v"] = pd.to_numeric(sg["value"], errors="coerce")
+        sg = sg[sg["_v"] > 0]
+        for adsh, g in sg.groupby("adsh"):
+            m = meta.get(adsh)
+            if not m:
+                continue
+            cik, filed, url = m
+            dd = g["ddate"].max()
+            g = g[g["ddate"] == dd]
+            d = f"{dd[:4]}-{dd[4:6]}-{dd[6:8]}"
+            cur = numix.get(cik)
+            if cur and (cur["period"], cur["filed"]) >= (d, filed):
+                continue
+            axis = g["segments"].str.split("=").str[0].str.lower()
+            ind = g[axis.str.contains("industr|sector")]
+            typ = g[axis.str.contains("investmenttype|lien")]
+            rec = {"period": d, "filed": filed}
+            for nm, part in (("ind", ind), ("type", typ)):
+                if len(part):
+                    by = part.groupby(part["segments"].map(_member))["_v"].max()   # 같은 멤버 중복(정정·반복) → 한 번만
+                    rec[nm] = {k: float(v) for k, v in by.items() if k}
+            if len(rec) > 2:
+                numix[cik] = rec
 
     # ---- SOI: 업종·투자유형별 공정가치
     soi = _read_tsv(zf, "soi")
@@ -282,6 +315,33 @@ def _prices(tickers: list[str]) -> dict:
     return out
 
 
+def _cats(raw: dict, table) -> dict:
+    out = {}
+    for k, v in raw.items():
+        c = _classify(k, table)
+        out[c] = out.get(c, 0) + v
+    t = sum(out.values())
+    return {k: round(v / t, 4) for k, v in out.items()} if t else {}
+
+
+def _merge_mix(soi: dict | None, nm: dict | None) -> dict:
+    """SOI(종목별 명세)에서 업종·유형을 못 읽은 회사는 주석의 집중도 표(NUM) 값으로 채움."""
+    m = dict(soi or {})
+    if not nm:
+        return m
+    for key, table in (("ind", IND_MAP), ("type", TYPE_MAP)):
+        raw = nm.get(key)
+        if raw and (m.get(key + "_cov") or 0) < 0.5 and nm["period"] >= (m.get("period") or "")[:7]:
+            m[key] = _cats(raw, table)
+            m[key + "_cov"] = None
+            m[key + "_src"] = f"주석 집중도 표 ({nm['period']})"
+            if key == "ind":
+                t = sum(raw.values())
+                m["raw"] = [[k, round(v / t, 4)] for k, v in sorted(raw.items(), key=lambda x: -x[1])[:15]]
+    m.setdefault("period", nm["period"])
+    return m
+
+
 def _bdc_view(st: dict) -> dict:
     nav, na, mix, tick = st.get("nav", {}), st.get("na", {}), st.get("mix", {}), st.get("tick", {})
     px = safe(lambda: _prices([t for t, *_ in BDCS]), {}, "BDC 주가") or {}
@@ -295,26 +355,27 @@ def _bdc_view(st: dict) -> dict:
         last = ser[-1][1]
         prev = ser[-2][1] if len(ser) > 1 else None
         yago = next((v for d, v in reversed(ser) if d <= str(int(ser[-1][0][:4]) - 1) + ser[-1][0][4:]), None)
-        mx = mix.get(cik) or {}
+        mx = _merge_mix(mix.get(cik), st.get("numix", {}).get(cik))
         rows.append({"ticker": t, "name": label, "ok": True, "cik": cik, "nav": last, "asof": ser[-1][0],
                      "qoq": last / prev - 1 if prev else None, "yoy": last / yago - 1 if yago else None,
                      "price": px.get(t), "p_nav": px.get(t) / last if px.get(t) and last else None,
                      "net_assets": (na.get(cik) or {}).get(ser[-1][0]), "series": ser,
-                     "mix": {k: mx.get(k) for k in ("period", "filed", "total", "n", "ind", "type", "ind_cov", "type_cov", "raw", "url")} if mx else None})
+                     "mix": {k: mx.get(k) for k in ("period", "filed", "total", "n", "ind", "type", "ind_cov", "type_cov", "ind_src", "type_src", "raw", "url")} if mx else None})
     # 전체 BDC 합계: 회사별 최신 SOI 를 공정가치로 가중 합산, 순자산은 분기말 합계
     agg_i, agg_t, tot, n, per = {}, {}, 0.0, 0, []
     latest = max((m["period"] for m in mix.values()), default="")
     cut = (pd.Timestamp(latest) - pd.Timedelta(days=200)).strftime("%Y-%m-%d") if latest else ""
-    for m in mix.values():
+    for cik0, m0 in mix.items():
+        m = _merge_mix(m0, st.get("numix", {}).get(cik0))
         if m["period"] < cut:
             continue
         n += 1
         tot += m["total"]
         per.append(m["period"])
         for k, v in m["ind"].items():
-            agg_i[k] = agg_i.get(k, 0) + v * m["total"] * m.get("ind_cov", 1)
+            agg_i[k] = agg_i.get(k, 0) + v * m["total"] * (m.get("ind_cov") if m.get("ind_cov") is not None else 1)
         for k, v in m["type"].items():
-            agg_t[k] = agg_t.get(k, 0) + v * m["total"] * m.get("type_cov", 1)
+            agg_t[k] = agg_t.get(k, 0) + v * m["total"] * (m.get("type_cov") if m.get("type_cov") is not None else 1)
     tot_na = {}
     for ser in na.values():
         for d, v in ser.items():
@@ -411,13 +472,13 @@ def _summarize(items: list[dict]) -> list[str] | None:
         return cache.get("summary")
 
 
-SOI_VER = 3   # 업종·유형 분류 로직이 바뀌면 올려서 받은 파일을 다시 처리
+SOI_VER = 4   # 업종·유형 분류 로직이 바뀌면 올려서 받은 파일을 다시 처리
 
 
 def collect() -> dict:
     st = read_json(STATE, {}) or {}
     if st.get("ver") != SOI_VER:
-        st.update({"ver": SOI_VER, "done": [], "mix": {}})
+        st.update({"ver": SOI_VER, "done": [], "mix": {}, "numix": {}})
     st = safe(lambda: _bdc(st), st, "SEC BDC 자료") or st
     write_json(STATE, st)
     return {"bdc": safe(lambda: _bdc_view(st), {}, "BDC 요약") or {},
