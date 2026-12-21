@@ -534,7 +534,7 @@ function krSector(sec) {
 const krStock = code => stockView('KR', code);
 /* 종목 상세 (국내·미국 공용): 시세·밸류·추이(5/10/20/60/120)·차트·DART 개요(국내)·매출 추이·동종업종 비교·일별 수급(국내) */
 async function stockView(mk, code) {
-  await ensureSect();
+  await Promise.all([ensureSect(), ensureSNews()]);
   const KM = D.sum?.kr_market || {}, fb = mk === 'KR' ? ((KM.secs || []).find(x => x.sector === KS.sec && x.stocks.some(s => s.code === code)) || (KM.secs || []).find(x => x.stocks.some(s => s.code === code))) : null;
   const fx = (fb?.stocks || []).find(s => s.code === code) || {}, st = (D.sect?.stocks || {})[mk + ':' + code] || {};
   const x = {...st, ...fx, price: fx.price ?? st.price, chg1d: fx.chg1d ?? st.chg1d, mcap: fx.mcap ?? st.mcap, per: fx.per ?? st.per, pbr: fx.pbr ?? st.pbr, name: fx.name || st.name};
@@ -561,6 +561,7 @@ async function stockView(mk, code) {
       ${mk === 'KR' ? `<div><small>외인 보유율</small><b>${isNum(x.fr) ? x.fr.toFixed(2) + '%' : '-'}</b><small>20일 <span class="${cls(x.fr_chg20)}">${isNum(x.fr_chg20) ? sgn(x.fr_chg20, 2) + '%p' : '-'}</span></small></div>` : ''}</div>
     ${retStrip(st)}
     ${flowPlan}
+    ${(() => { const nx = (D.snews?.items || []).find(i => i.market === mk && i.code === code); return nx ? `<div class="card" style="margin-bottom:10px"><h3>최근 뉴스·공시 체크리스트 <span class="small muted">${esc(D.snews.asof)} · 규칙 기반 (투자 권유 아님)</span></h3>${snewsCard(nx, true)}</div>` : ''; })()}
     <div class="legend"><span><i style="background:#f5b021"></i>MA5</span><span><i style="background:#ff7ab6"></i>MA10</span><span><i style="background:#20d3c2"></i>MA20</span><span><i style="background:#7c9cff"></i>MA60</span><span><i style="background:#a78bfa"></i>MA120</span><span><i style="background:#8b94a7"></i>매물대(POC)</span></div>
     <div id="kc" class="chart"></div>
     <div class="grid g2" style="margin-top:12px;align-items:start">
@@ -621,7 +622,32 @@ const lblTag = l => l ? `<span class="tag" style="color:${LBL[l]};border-color:$
 const heat = (v, mx = 0.15) => isNum(v) ? heatBg(v * 100, mx * 100) : '';
 async function viewSector() {
   $('#app').innerHTML = '<div class="empty">섹터 자료 불러오는 중…</div>';
-  await ensureSect(); renderSector();
+  await Promise.all([ensureSect(), ensureSNews()]); renderSector();
+}
+/* 관심 종목 뉴스 요약·체크리스트 (12/21, 규칙 기반 — stock_news.json) */
+async function ensureSNews() { if (D.snews === undefined) D.snews = await fetch(`data/stock_news.json?t=${Date.now()}`).then(r => r.ok ? r.json() : null).catch(() => null); return D.snews; }
+const CK = {ok: ['✓', 'var(--up)'], warn: ['!', 'var(--warn)'], bad: ['✗', 'var(--down)'], na: ['–', 'var(--sub)']};
+const toneTag = t => t === '호재' ? '<span class="tag" style="color:var(--up);border-color:var(--up)">호재</span>' : t === '악재' ? '<span class="tag" style="color:var(--down);border-color:var(--down)">악재</span>' : t === '주의' ? '<span class="tag" style="color:var(--warn);border-color:var(--warn)">주의</span>' : '';
+function snewsCard(x, full) {
+  const ck = (x.checklist || []).map(c => { const [ic, col] = CK[c.state] || CK.na; return `<span class="tag" style="color:${col};border-color:${col};${c.state === 'na' ? 'opacity:.5' : ''};font-weight:700">${ic} ${esc(c.label)} <span style="font-weight:600">${esc(c.value)}</span></span>`; }).join('');
+  const hs = (x.heads || []).slice(0, full ? 8 : 3), fs = (x.filings || []).slice(0, full ? 10 : 3);
+  return `<div style="border-top:1px solid var(--line);padding:10px 0">
+    <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">${full ? '' : `<b style="cursor:pointer;font-size:16px" onclick="stockView('${x.market}','${x.code}')">${esc(x.name)}</b> <span class="dim small">${esc(x.code)}</span>`}
+      ${(x.why || []).map(w => `<span class="tag">${esc(w)}</span>`).join('')}${isNum(x.spike_x) && x.spike_x >= 2 ? `<span class="tag" style="color:var(--warn);border-color:var(--warn)">기사 평소의 ${x.spike_x}배</span>` : ''}</div>
+    <div style="margin:6px 0;font-weight:700">${esc(x.summary)}</div>
+    <div>${ck}</div>
+    ${hs.length ? `<div class="small" style="margin-top:6px">${hs.map(h => `<div>${toneTag(h.tone)} <a href="${esc(h.link || '#')}" target="_blank" rel="noopener">${esc(h.title)}</a> <span class="dim">${esc(h.source || '')} ${esc(h.time || '')}</span></div>`).join('')}</div>` : ''}
+    ${fs.length ? `<div class="small" style="margin-top:4px"><b>공시</b> ${fs.map(f => `<div>${toneTag(f.tone)} ${f.link ? `<a href="${esc(f.link)}" target="_blank" rel="noopener">${esc(f.title)}</a>` : esc(f.title)} <span class="dim">${esc(f.date || '')}</span></div>`).join('')}</div>` : ''}</div>`;
+}
+function snewsBlock(mk) {
+  const N = D.snews; if (!N?.items) return '';
+  const xs = N.items.filter(x => x.market === mk); if (!xs.length) return '';
+  const show = UI.snAll ? xs : xs.slice(0, 6);
+  return `<div class="card" style="margin-bottom:12px"><h3>관심 종목 뉴스·체크리스트 <span class="small muted">${mk === 'KR' ? '국내' : '미국'} ${xs.length}종목 · ${esc(N.asof)}${N.live ? '' : ' · 데모 실행(뉴스·공시 수집 안 함)'}</span></h3>
+    ${show.map(x => snewsCard(x, false)).join('')}
+    ${xs.length > 6 ? `<button class="icon-btn" style="font-size:12px;margin-top:6px" onclick="UI.snAll=!UI.snAll;renderSector()">${UI.snAll ? '접기' : `전체 ${xs.length}종목 보기`}</button>` : ''}
+    <div class="small dim" style="margin-top:6px">대상: config/watchlist.txt 직접 등록 + 오늘의 주도주 후보 + 추세·가치 매수 신호 상위. 출처: ${mk === 'KR' ? 'DART 공시 목록(최근 ' + N.rules.filing_days + '일) + 구글 뉴스(최근 ' + N.rules.news_days + '일)' : 'SEC EDGAR 제출 목록(최근 ' + N.rules.filing_days + '일) + 구글 뉴스(최근 ' + N.rules.news_days + '일)'}.
+      호재·악재는 제목·공시명 키워드로만 표시한 것이라 문맥(부정문·루머)은 판단하지 않습니다. 체크리스트는 이미 계산한 추세·고점·거래대금·수급·실적일·공시를 규칙으로 점검한 것이며 매수·매도 권유가 아닙니다.${(N.watch_miss || []).length ? ' · watchlist 에서 못 찾은 종목: ' + N.watch_miss.map(esc).join(', ') : ''}${(N.errors || []).length ? `<details><summary>수집 오류 ${N.errors.length}건</summary>${N.errors.map(esc).join('<br>')}</details>` : ''}</div></div>`;
 }
 function renderSector() {
   const S = D.sect;
@@ -640,7 +666,7 @@ function renderSector() {
       <tr style="background:var(--panel2)"><td class="l"><b>시장 전체</b> <span class="dim small">${M.n.toLocaleString()}종목 시총가중</span></td>${cols.map(([k]) => `<td class="num ${['r1', 'r10', 'r120'].includes(k) ? 'hm' : ''}">${pc1(B[k])}</td>`).join('')}<td class="hm"></td><td class="hm"></td><td class="hm"></td><td class="hm"></td><td class="hm"></td>${SC.mk === 'KR' ? '<td class="hm"></td>' : ''}</tr>
       ${gs.map(g => `<tr onclick="secGroup('${SC.mk}','${L.key}',${esc(JSON.stringify(g.name))})"><td class="l name"><b>${esc(g.name)}</b> ${lblTag(g.label)}<small>${g.n}종목${g.mcap ? ' · ' + capTxt({mcap: g.mcap, market: SC.mk}) : ''}${g.streak >= 2 ? ` · 상위권 ${g.streak}개월 연속` : ''}${g.top5 >= 3 ? ` · <b style="color:var(--warn)">5위 안 ${g.top5}개월 연속</b>` : ''}</small></td>
         ${cols.map(([k]) => `<td class="num ${['r1', 'r10', 'r120'].includes(k) ? 'hm' : ''}" style="${heat(g[k], k === 'r1' ? 0.04 : k === 'r5' ? 0.08 : k === 'r120' || k === 'ytd' ? 0.4 : k === 'r60' ? 0.25 : mx)}">${pc1(g[k])}</td>`).join('')}
-        <td class="num hm">${isNum(g.up20) ? Math.round(g.up20 * 100) + '%' : '-'}</td><td class="num hm">${isNum(g.near_hi) ? Math.round(g.near_hi * 100) + '%' : '-'}</td><td class="num hm" style="${isNum(g.tv_chg) && g.tv_chg >= 0.3 ? 'color:var(--warn);font-weight:800' : ''}">${pct(g.tv_chg, 0)}</td><td class="num hm">${isNum(g.opm) ? (g.opm * 100).toFixed(1) + '%' : '-'}</td><td class="num hm">${f2(g.per, 1)}</td>${SC.mk === 'KR' ? `<td class="num hm">${eokN((g.f20 || 0) + (g.i20 || 0))}</td>` : ''}</tr>`).join('')}</tbody></table></div>`
+        <td class="num hm">${isNum(g.up20) ? Math.round(g.up20 * 100) + '%' : '-'}</td><td class="num hm">${isNum(g.near_hi) ? Math.round(g.near_hi * 100) + '%' : '-'}</td><td class="num hm" style="${isNum(g.tv_chg) && g.tv_chg >= 0.3 ? 'color:var(--warn);font-weight:800' : ''}" title="거래대금 ${pct(g.tv_chg, 0)} · 거래량 ${pct(g.vol_chg, 0)} (최근 5일 평균 ÷ 20일 평균 − 1)">${pct(g.tv_chg, 0)}</td><td class="num hm">${isNum(g.opm) ? (g.opm * 100).toFixed(1) + '%' : '-'}</td><td class="num hm">${f2(g.per, 1)}</td>${SC.mk === 'KR' ? `<td class="num hm">${eokN((g.f20 || 0) + (g.i20 || 0))}</td>` : ''}</tr>`).join('')}</tbody></table></div>`
     : `<div class="empty">${L.key === 'theme' ? 'config/themes.txt 에 이 시장 테마가 없습니다.' : '분류 자료 없음'} <span class="small">(${esc(L.src || '')})</span></div>`;
   // 월별 히트맵
   const allM = [...new Set(L.groups.flatMap(g => Object.keys(g.monthly || {})))].sort(), years = [...new Set(allM.map(m => m.slice(0, 4)))];
@@ -706,7 +732,7 @@ function renderSector() {
       <input placeholder="업종·종목 검색" value="${esc(SC.q)}" oninput="SC.q=this.value;clearTimeout(window._sq);window._sq=setTimeout(()=>{renderSector();const e=document.querySelector('#app input');e&&(e.focus(),e.setSelectionRange(e.value.length,e.value.length))},300)" style="width:160px">
       <select onchange="SC.sort=this.value;renderSector()">${[['r20', '20일 수익률'], ['r5', '5일'], ['r60', '60일'], ['ytd', '연초 이후'], ['label', '주도 상태'], ['near_hi', '52주 고점 근접'], ['tv_chg', '거래대금 증가'], ['mcap', '시총']].map(([k, n]) => `<option value="${k}" ${SC.sort === k ? 'selected' : ''}>${n} 순</option>`).join('')}</select></div>
     <div class="small dim" style="margin-bottom:8px">분류: ${esc(L.src || '')} · 업종 수익률 = 시총 가중${L.key === 'theme' ? ' (테마는 동일 비중)' : ''} · 행을 누르면 종목별 시총·영업이익률·PER·5/10/20/60/120일 추이</div>
-    ${miss}${newsH}${candH}
+    ${miss}${newsH}${snewsBlock(SC.mk)}${candH}
     ${tbl}
     <div class="section" style="margin-top:18px"><h2>월별 ${esc(L.name)} 수익률</h2><span class="small muted">주도 섹터인지, 한 달 반짝한 테마인지 보는 표 · * = 이번 달(진행 중)</span></div>
     <div class="controls"><div class="seg">${years.map(y => btn('yr', y, y + '년', y === yr)).join('')}</div>
@@ -716,6 +742,7 @@ function renderSector() {
     <div class="note small" style="margin-top:8px"><b>상태 판정 규칙</b> (그 달 업종 간 순위 기준, 노란 테두리 = 그 달 상위 25%)<br>
       ${lblTag('주도 지속')} 최근 4개월(이번 달 포함) 중 3번 이상 상위 25% · ${lblTag('신규 부상')} 지난달·이번 달에 상위 25%인데 그 전 6개월엔 1번 이하<br>
       ${lblTag('반짝 후 이탈')} 최근 6개월 안에 상위 10%를 찍었지만 지난달·이번 달은 중간 아래, 그 6개월 동안 상위 25%는 2번 이하 · ${lblTag('꾸준한 강세')} 최근 12개월 중 시장보다 오른 달이 3분의 2 이상<br>
+      <b>알림</b> (평일 메일·Claude 알림): '신규 부상'·'5위 안 3개월 연속'은 업종 거래대금 또는 거래량이 최근 5일 평균 기준 20일 평균보다 30% 이상 늘었을 때만 보냅니다. 상태가 바뀐 날 조건이 안 맞으면 10일 동안 기다렸다가 맞는 날 보내고, '반짝 후 이탈'은 조건 없이 바로 보냅니다. 같은 알림은 하루 한 번, 같은 업종·상태는 14일에 한 번, 하루 20줄까지 (config.py → SECTOR_ALERT 에서 AND/OR·기준 변경).<br>
       ${SC.mk === 'KR' ? '<span style="color:var(--warn)">◆</span> = 그 달 수익률 상위 25%이면서 외국인+기관 합계 순매수(수급이 같이 들어온 상승) · 수급은 종목별 수급 이력이 있는 달부터 쌓입니다.<br>' : ''}<span class="dim">월별 값은 일봉(약 2년)으로 바로 계산해 저장하고, 확정된 달은 이후에도 바뀌지 않게 쌓아 둡니다 (최근 2개월만 다시 계산). 업종 구성은 현재 기준이라 과거 달에 없던 종목도 포함됩니다.</span></div>`;
 }
 function secGroup(mk, lv, name) {
@@ -1101,7 +1128,8 @@ function viewCommittee() {
       <input id="cq" placeholder="종목 검색" value="${esc(CUI.q)}" style="width:140px">
     </div>
     <div class="small muted" style="margin-bottom:8px">${esc(S[CUI.strat].desc)} · 가중치: ${Object.entries(S[CUI.strat].weights).map(([a, w]) => { const m = D.com.multipliers?.KR?.[a] ?? 1; return `${D.com.agents[a].name} ${w}배${m !== 1 ? ` <b style="color:${m > 1 ? 'var(--good)' : 'var(--bad)'}">(국내 ×${m.toFixed(2)})</b>` : ''}`; }).join(', ')}
-      ${D.com.multipliers?.source ? `<br><span class="dim">국내 직원 가중치는 ${D.com.multipliers.source} 백테스트 성적표로 조정 (미국은 채점 기록이 없어 기본값)</span>` : ''}</div>
+      ${D.com.multipliers?.source ? `<br><span class="dim">국내 직원 가중치는 ${D.com.multipliers.source} 백테스트 성적표로 조정 (미국은 채점 기록이 없어 기본값)</span>` : ''}
+      ${D.com.guru_fit?.on ? `<br><span class="dim">종목마다 성적표 × 자료 충분도 × 업종 적합도 × 실제 13F 근거(버크셔·듀케인)로 직원 가중치를 다시 조정합니다 — 종목을 누르면 '직원별 의견 가중치'에서 확인</span>` : ''}</div>
     <div class="grid" style="grid-template-columns:minmax(0,1fr) 340px;align-items:start" id="cgrid"><div id="ctbl"></div><div id="cbasket"></div></div>
     ${sec('prin', '원칙 스크린 · 13F가 없는 거장', '그레이엄·멍거·린치·오닐 — 실제 포트폴리오를 볼 수 없는 거장의 원칙을 규칙으로 옮겨 종목을 거릅니다', `<div id="prin">${principleBlock()}</div>`, false)}`;
   const re = () => viewCommittee();
@@ -1174,6 +1202,7 @@ async function comDetail(mk, code) {
       <div><small>사자 / 비쌈 / 팔자 / 기권</small><b>${r.n_bull} / ${r.n_price || 0} / ${r.n_bear} / ${r.n_abst || 0}</b></div></div>
     <div class="small muted" style="margin-bottom:6px">'비쌈' = 좋은 회사지만 지금 가격엔 새로 사지 않는다는 뜻 (보유 매도 사유 아님) · '팔자' = 이익·마진·부채 등 펀더멘털 훼손 · '기권' = 자료 부족(적자 아님)</div>
     ${f13Badges(j.f13 || r.f13)}
+    ${wfitTable(j.wfit)}
     ${r.split ? `<div class="grid g2" style="margin-bottom:12px"><div class="card" style="border-color:var(--up)"><h3>사자 쪽 근거</h3>${bulls.map(a => `<div class="small"><b>${D.com.agents[a].name}</b> (${A[a].confidence}) ${esc(A[a].reasons.join(' / '))}</div>`).join('<br>')}</div>
       <div class="card" style="border-color:var(--down)"><h3>팔자(펀더멘털) 쪽 근거</h3>${bears.map(a => `<div class="small"><b>${D.com.agents[a].name}</b> (${A[a].confidence}) ${esc(A[a].reasons.join(' / '))}</div>`).join('<br>')}</div></div>` : ''}
     <div class="grid g2">${AG.map(card).join('')}</div>
@@ -1182,6 +1211,18 @@ async function comDetail(mk, code) {
     ${per.map(p => `<tr><td class="l">${esc(p.period)}</td><td class="num ${cls(p.rev_growth)}">${fp(p.rev_growth, 1)}</td><td class="num">${fp(p.gross_margin, 1)}</td><td class="num">${fp(p.op_margin, 1)}</td><td class="num">${fp(p.net_margin, 1)}</td><td class="num">${fp(p.roe, 1)}</td><td class="num">${fp(p.de)}</td><td class="num">${fp(p.current_ratio)}</td><td class="num">${fp(p.eps)}${p.eps_est ? '<sup class="dim">추정</sup>' : ''}</td><td class="num">${fp(p.bvps)}</td><td class="num">${fp(p.fcfps)}</td></tr>`).join('')}</tbody></table></div>
     ${qtrTable(j.quarters, mk)}
     <div style="margin-top:10px;display:flex;gap:8px"><button class="icon-btn" onclick="closeModal();detail('trend','${mk}','${code}')">차트·추세 계획 보기 →</button><button class="icon-btn" onclick="printReport('${mk}','${code}')">🖨 PDF 리포트</button>${posInputs(mk)}</div>`);
+}
+
+/* 거장 의견 가중치 (12/21 augur 방식): 성적표 × 자료 충분도 × 업종 적합도 × 실제 13F 근거 */
+function wfitTable(W) {
+  if (!W) return '';
+  const x2 = v => isNum(v) ? '×' + v.toFixed(2) : '-', hi = v => !isNum(v) ? '' : v > 1.001 ? 'color:var(--good);font-weight:800' : v < 0.999 ? 'color:var(--bad);font-weight:800' : '';
+  const cat = Object.values(W)[0]?.cat;
+  return `<details class="card" style="margin-bottom:12px"><summary><b>직원별 의견 가중치</b> <span class="small muted">${cat ? '업종 분류: ' + esc(cat) + ' · ' : ''}가중치가 클수록 전략 확신에 크게 반영 — 눌러서 보기</span></summary>
+    <div class="tablewrap" style="margin-top:6px"><table><thead><tr><th class="l">직원</th><th>최종</th><th>성적표</th><th>자료 충분도</th><th>업종 적합도</th><th>실제 13F</th><th class="l">13F 근거</th></tr></thead><tbody>
+    ${AG.map(a => { const w = W[a] || {}; return `<tr><td class="l"><b>${esc(D.com.agents[a].name)}</b></td><td class="num" style="${hi(w.w)};font-size:15px">${x2(w.w)}</td><td class="num" style="${hi(w.card)}">${x2(w.card)}</td>
+      <td class="num" style="${hi(w.cov_m)}">${x2(w.cov_m)}${isNum(w.cov) ? ` <span class="dim small">(${Math.round(w.cov * 100)}%)</span>` : ''}</td><td class="num" style="${hi(w.fit)}">${x2(w.fit)}</td><td class="num" style="${hi(w.f13)}">${x2(w.f13)}</td><td class="l small">${esc(w.why || '')}</td></tr>`; }).join('')}</tbody></table></div>
+    <div class="small dim">최종 = 성적표(국내만, 백테스트 IC 기반) × 자료 충분도(체크리스트 중 값이 있는 비율 c → 0.7+0.3c) × 업종 적합도(거장별 강점 업종표, Claude의 의견으로 정한 초기값) × 실제 13F 근거(미국만: 버핏=버크셔·드러켄밀러=듀케인 13F에서 그 종목 보유 ×1.10, 같은 업종 15%+ ×1.05, 그 업종 0% ×0.95, 13F 4분기 미만이면 효과 축소), ${(D.com.guru_fit?.range || [0.4, 2]).join('~')}배로 제한. 모든 직원 의견이 같으면 가중치는 결과를 바꾸지 않고, 의견이 갈릴 때 어느 쪽에 무게를 둘지 정합니다.</div></details>`;
 }
 
 function qtrTable(q, mk) {

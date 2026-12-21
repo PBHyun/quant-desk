@@ -7,6 +7,7 @@
 숫자 규칙으로 옮겨 무료·재현 가능하게 계산한다 (ANTHROPIC_API_KEY 가 있으면 llm_committee 가 덮어씀).
 각 판단에는 '무엇이 바뀌면 의견이 바뀌는지(뒤집힘 조건)'를 숫자로 붙인다."""
 import math
+import re
 
 import numpy as np
 
@@ -481,6 +482,109 @@ def ic_stats(ics: list) -> tuple:
         return (float(np.mean(ics)) if ics else None), None, len(ics)
     m, s = float(np.mean(ics)), float(np.std(ics, ddof=1))
     return m, (m / s * math.sqrt(len(ics)) if s else None), len(ics)
+
+
+# ------------------------------------------------------------------ 거장 의견 가중치 (12/21, BruceLanLan/augur 방식)
+# 최종 가중치 = 기본 × 성적표 배수(위 ALLOC) × 자료 충분도 배수 × 업종 적합도 배수 × 실제 13F 근거 배수 → FIT_RANGE 로 자름.
+#  - 자료 충분도: 그 직원 체크리스트 중 값이 있는 항목 비율 c → 0.7 + 0.3 × c  (자료가 비면 목소리를 줄임)
+#  - 업종 적합도: 아래 표 (각 거장이 실제로 잘 다뤘다고 알려진 업종을 높게 — Claude의 의견으로 정한 초기값, 직접 고쳐도 됨)
+#  - 실제 13F 근거(미국만): 버핏=버크셔, 드러켄밀러=듀케인 13F. 그 종목을 실제로 보유 ×1.10, 같은 업종 비중 15%+ ×1.05,
+#    상위 보유 비중이 큰데 그 업종이 0% ×0.95. 13F 분기 수가 적으면(4분기 미만) 효과를 비례해 줄임.
+FIT_RANGE = (0.4, 2.0)
+SECTOR_CATS = [   # (분류, 키워드) — 위에서부터 먼저 맞는 것. 영문=Yahoo·GICS, 국문=KRX·DART(KSIC)
+    ("reit", ["real estate", "부동산", "리츠"]),
+    ("fin", ["financial", "finance", "은행", "증권", "보험", "금융"]),
+    ("health", ["health", "제약", "바이오", "의약", "의료", "헬스케어"]),
+    ("comm", ["communication", "telecom", "통신", "미디어", "엔터", "인터넷", "게임", "오락", "방송", "출판"]),
+    ("util", ["utilities", "전기·가스", "전기가스", "가스", "수도"]),
+    ("energy", ["energy", "정유", "석유"]),
+    ("tech", ["technology", "반도체", "전자", "it", "소프트웨어", "디스플레이", "컴퓨터"]),
+    ("staples", ["defensive", "staples", "음식료", "식료품", "담배", "음료", "생활용품"]),
+    ("discr", ["cyclical", "discretionary", "유통", "의류", "섬유", "자동차", "호텔", "레저", "가구", "교육", "음식점", "화장품"]),
+    ("materials", ["materials", "화학", "철강", "금속", "비금속", "종이", "목재", "고무", "광업", "광물"]),
+    ("indust", ["industrial", "기계", "조선", "건설", "운송", "운수", "항공", "방산", "전기장비", "2차전지", "사업서비스", "장비"]),
+]
+CAT_KO = {"tech": "IT", "comm": "커뮤니케이션", "discr": "경기소비재", "staples": "필수소비재", "health": "헬스케어", "fin": "금융",
+          "indust": "산업재", "energy": "에너지", "materials": "소재", "util": "유틸리티", "reit": "부동산"}
+SECTOR_FIT = {     # 1.0 = 보통. Claude의 의견으로 정한 초기값
+    "buffett": {"staples": 1.2, "fin": 1.2, "energy": 1.1, "discr": 1.0, "indust": 1.0, "comm": 1.0, "util": 1.0,
+                "tech": 0.9, "health": 0.9, "materials": 0.9, "reit": 0.8},
+    "munger": {"staples": 1.15, "fin": 1.1, "tech": 1.0, "discr": 1.0, "comm": 1.0, "indust": 1.0, "health": 0.9,
+               "energy": 0.85, "materials": 0.85, "util": 0.9, "reit": 0.8},
+    "graham": {"util": 1.15, "indust": 1.1, "materials": 1.1, "energy": 1.1, "staples": 1.05, "discr": 1.0, "fin": 0.9,
+               "comm": 0.9, "reit": 0.9, "health": 0.85, "tech": 0.8},
+    "lynch": {"discr": 1.2, "staples": 1.1, "indust": 1.05, "health": 1.0, "tech": 1.0, "comm": 1.0, "fin": 0.95,
+              "energy": 0.9, "materials": 0.9, "util": 0.85, "reit": 0.85},
+    "druckenmiller": {"tech": 1.2, "comm": 1.1, "energy": 1.1, "materials": 1.05, "indust": 1.0, "fin": 1.0, "discr": 1.0,
+                      "health": 0.95, "reit": 0.9, "staples": 0.85, "util": 0.85},
+}
+GURU_FUND = {"buffett": "berkshire", "druckenmiller": "duquesne"}     # 직원 ↔ 실제 13F 펀드 (멍거·그레이엄·린치는 13F 없음)
+
+
+def sector_cat(sector: str | None) -> str | None:
+    s = (sector or "").lower()
+    if not s:
+        return None
+    for cat, kws in SECTOR_CATS:
+        for k in kws:
+            if (k == "it" and re.search(r"(^|[^a-z])it([^a-z]|$)", s)) or (k != "it" and k in s):
+                return cat
+    return None
+
+
+def coverage(sig: dict) -> float | None:
+    ck = sig.get("checks") or []
+    return sum(c.get("ok") is not None for c in ck) / len(ck) if ck else None
+
+
+def fund_exposure(funds: list[dict], sector_of: dict) -> dict:
+    """13F 거장 펀드 카드(inst13f 결과의 guru funds) → {펀드키: {cats:{분류: 비중}, tickers:{...}, n_q, covered}}."""
+    out = {}
+    for f in funds or []:
+        if f.get("key") not in GURU_FUND.values() or f.get("stale"):
+            continue
+        cats, tick, covered = {}, {}, 0.0
+        for h in f.get("top", []):
+            t = h.get("ticker")
+            if not t or h.get("act") == "청산":
+                continue
+            w = float(h.get("w") or 0)
+            tick[t] = w
+            c = sector_cat(sector_of.get(t))
+            if c:
+                cats[c] = cats.get(c, 0.0) + w
+                covered += w
+        out[f["key"]] = {"cats": cats, "tickers": tick, "n_q": len(f.get("periods") or []), "covered": covered,
+                         "period": f.get("period"), "label": (f.get("label") or "").split(" (")[0]}
+    return out
+
+
+def agent_weights(agents: dict, sector: str | None, market: str, code: str, card: dict | None, funds: dict | None) -> dict:
+    """종목 하나에 대해 직원별 최종 가중치 배수와 구성. → {직원: {w, card, cov, fit, f13, cat, why}}"""
+    cat = sector_cat(sector)
+    out = {}
+    for a in AGENTS:
+        sig = agents.get(a) or {}
+        cm = float((card or {}).get(a, 1.0))
+        cv = coverage(sig)
+        cvm = 1.0 if cv is None else 0.7 + 0.3 * cv
+        ft = SECTOR_FIT.get(a, {}).get(cat, 1.0) if cat else 1.0
+        fm, why = 1.0, ""
+        fk = GURU_FUND.get(a)
+        fx = (funds or {}).get(fk) if (market == "US" and fk) else None
+        if fx and fx["covered"] >= 0.3:          # 상위 보유 중 업종을 확인한 비중이 30% 이상일 때만
+            k = min(fx["n_q"], 4) / 4
+            share = fx["cats"].get(cat, 0.0) if cat else None
+            if code in fx["tickers"]:
+                fm, why = 1 + 0.10 * k, f"{fx['label']} 13F 상위 보유({fx['tickers'][code] * 100:.1f}%)"
+            elif share is not None and share >= 0.15:
+                fm, why = 1 + 0.05 * k, f"{fx['label']} 13F에서 {CAT_KO.get(cat, cat)} 비중 {share * 100:.0f}%"
+            elif share == 0 and fx["covered"] >= 0.6:
+                fm, why = 1 - 0.05 * k, f"{fx['label']} 13F 상위 보유에 {CAT_KO.get(cat, cat)} 없음"
+        w = float(min(FIT_RANGE[1], max(FIT_RANGE[0], cm * cvm * ft * fm)))
+        out[a] = {"w": round(w, 3), "card": round(cm, 3), "cov": None if cv is None else round(cv, 2), "cov_m": round(cvm, 3),
+                  "fit": round(ft, 3), "f13": round(fm, 3), "cat": CAT_KO.get(cat), "why": why}
+    return out
 
 
 def convictions(agents: dict, mult: dict | None = None) -> dict:

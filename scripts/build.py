@@ -752,8 +752,19 @@ def build():
     # 점수표 가중치: 국내는 최근 백테스트(DART 시점 기준) 채점 결과로 직원 가중치를 조정, 미국은 채점 기록이 없어 기본값
     bt_prev = read_json(os.path.join(C.STATE_DIR, "backtest_result.json"), {}) or {}
     kr_mult = bt_prev.get("multipliers") if os.environ.get("QD_ADJUST_WEIGHTS", "1") == "1" else None
+    # (12/21 augur 방식) 거장 의견 가중치 = 성적표 × 자료 충분도 × 업종 적합도 × 실제 13F 근거 — QD_GURU_FIT=0 이면 성적표만
+    guru_fit = os.environ.get("QD_GURU_FIT", "1") == "1"
+    fund_x = committee.fund_exposure((((ires or {}).get("groups") or {}).get("guru") or {}).get("funds", []),
+                                     {c["code"]: c["sector"] for c in ctxs if c["market"] == "US"}) if guru_fit else {}
     for r in com_rows:
-        r["conv"] = committee.convictions(r["agents"], kr_mult if r["market"] == "KR" else None)
+        card = kr_mult if r["market"] == "KR" else None
+        if guru_fit:
+            wf = committee.agent_weights(r["agents"], r["sector"], r["market"], r["code"], card, fund_x)
+            r["_wfit"] = wf
+            r["wf"] = {a: x["w"] for a, x in wf.items()}
+            r["conv"] = committee.convictions(r["agents"], r["wf"])
+        else:
+            r["conv"] = committee.convictions(r["agents"], card)
         act = [a for a in r["agents"].values() if not a["abstained"]]
         r["n_bull"] = sum(a["signal"] == "bullish" for a in act)
         r["n_bear"] = sum(a["signal"] == "bearish" and a.get("kind") != "price" for a in act)   # 펀더멘털 약세만
@@ -765,7 +776,7 @@ def build():
         if r["market"] == "US":
             r["f13"] = f13_of.get(r["code"], [])
         write_json(os.path.join(C.DATA_DIR, "committee", f"{r['market']}_{r['code']}.json"),
-                   {"agents": r["agents"], "periods": r.pop("_periods"), "verdict": r["verdict"], "f13": r.get("f13"),
+                   {"agents": r["agents"], "periods": r.pop("_periods"), "verdict": r["verdict"], "f13": r.get("f13"), "wfit": r.pop("_wfit", None),
                  "quarters": qtr_of.get((r["market"], r["code"]), [])})
     slim = [{**{k: v for k, v in r.items() if k != "agents"},
              "agents": {a: {"s": x["signal"], "l": x["label"], "c": x["confidence"], "v": x["value"], "ab": x["abstained"], "k": x.get("kind"),
@@ -791,6 +802,10 @@ def build():
         "market_card": committee.market_card(raw), "rows": slim,
         "multipliers": {"KR": kr_mult or {a: 1.0 for a in committee.AGENTS}, "US": {a: 1.0 for a in committee.AGENTS},
                         "source": bt_prev.get("generated"), "alloc": committee.ALLOC},
+        "guru_fit": {"on": guru_fit, "range": committee.FIT_RANGE, "sector_fit": committee.SECTOR_FIT, "cat_ko": committee.CAT_KO,
+                     "funds": {k: {"label": v["label"], "period": v["period"], "n_q": v["n_q"], "covered": round(v["covered"], 3),
+                                   "cats": {committee.CAT_KO.get(c, c): round(w, 3) for c, w in sorted(v["cats"].items(), key=lambda x: -x[1])}}
+                               for k, v in fund_x.items()}},
         "llm": bool(os.environ.get("ANTHROPIC_API_KEY")) and d["mode"] == "LIVE"})
 
     # ---------- 위원회 모의매매 ----------
@@ -1037,7 +1052,7 @@ def build():
         def _slim(mk, g):
             st = [sect["stocks"].get(f"{mk}:{c}") for c in g.get("codes", [])[:5]]
             return {k: g.get(k) for k in ("name", "n", "mcap", "r1", "r5", "r10", "r20", "r60", "r120", "ytd", "label", "top5",
-                                          "up20", "near_hi", "tv_chg", "opm", "per", "f20", "i20", "monthly", "pos")} | \
+                                          "up20", "near_hi", "tv_chg", "vol_chg", "opm", "per", "f20", "i20", "monthly", "pos")} | \
                 {"top": [{"code": x["code"], "name": x["name"], "r20": x.get("r20"), "mcap": x.get("mcap")} for x in st if x]}
         # 아침 알림용 한 묶음 (state 에도 저장 → 예약 작업이 저장소에서 바로 읽음)
         def _brief():
@@ -1080,8 +1095,18 @@ def build():
                              "levels": [{"key": L["key"], "name": L["name"], "src": L.get("src"), "groups": [_slim(mk, g) for g in L["groups"]]}
                                         for L in M["levels"]]} for mk, M in sect["markets"].items()},
             "news": {k: v for k, v in (sect.get("news") or {}).items() if k in ("asof", "themes", "newkw")}})
+        # 관심 종목 뉴스 요약 + 체크리스트 (직접 등록 + 주도주 후보 + 매수 신호 상위)
+        def _snews():
+            import stock_news
+            watch, miss = stock_news.pick(sect["stocks"], {mk: M.get("cands") or [] for mk, M in sect["markets"].items()}, out)
+            return stock_news.build(watch, sect["stocks"], d.get("earnings") or {}, d["mode"], miss)
+        sn = safe(_snews, None, "관심 종목 뉴스")
+        if sn:
+            write_json(os.path.join(C.DATA_DIR, "stock_news.json"), sn)
         if s_alerts:     # 섹터 상태 변화 알림 → 모의매매 알림과 같은 기록·메일 경로
             import notify
+            s_alerts = notify.dedup(s_alerts)       # 같은 알림 하루 한 번 + 하루 상한
+        if s_alerts:
             recent = notify.record(s_alerts)
             notify.email(s_alerts, d["mode"])
             ap = os.path.join(C.DATA_DIR, "alerts.json")
