@@ -119,8 +119,18 @@ def _stats(ts: list[dict]) -> dict:
             "avg_days": float(np.mean([t["days"] for t in ts])),
             "target_rate": float(np.mean([bool(t["status"] == "목표달성" or t.get("partial")) for t in ts])),
             "payoff": float(wins.mean() / -losses.mean()) if len(wins) and len(losses) and losses.mean() < 0 else None,
+            "max_consec_loss": _max_run([t for t in sorted(ts, key=lambda t: t["date"])]),
             **({"avg_excess": float(np.mean(ex)), "beat": float(np.mean(np.array(ex) > 0))}
                if (ex := [t["excess"] for t in ts if t.get("excess") is not None]) else {})}
+
+
+def _max_run(ts: list[dict]) -> int:
+    """날짜순 거래에서 가장 길게 이어진 연속 손실 횟수."""
+    best = cur = 0
+    for t in ts:
+        cur = cur + 1 if t["ret"] <= 0 else 0
+        best = max(best, cur)
+    return best
 
 
 def _bench_ret(bench: pd.Series | None, t0, t1):
@@ -378,7 +388,8 @@ def compare_entries(market: str, dfs: dict, bench: pd.Series | None, mem: dict |
             x["_s2"] = sum(sign[k] * ((x["parts"].get(k, mu[k]) - mu[k]) / sd[k]) for k in sign)
         th = float(np.percentile([x["_s2"] for x in cur if x["date"] < split], 70))
         sets["rescore"] = [x for x in cur if x["_s2"] >= th]
-        rescore_rule = {"signs": sign, "threshold_is_p70": round(th, 3)}
+        rescore_rule = {"signs": sign, "threshold_is_p70": round(th, 3), "mu": {k: float(mu[k]) for k in sign},
+                        "sd": {k: float(sd[k]) for k in sign}}
     else:
         rescore_rule = None
     rows = []
@@ -387,6 +398,51 @@ def compare_entries(market: str, dfs: dict, bench: pd.Series | None, mem: dict |
         rows.append({"name": name, "label": ENTRY_NAME[name], "n_signals": len(cs), "all": _stats(tv),
                      "is": _stats([t for t in tv if t["date"] < split]), "oos": _stats([t for t in tv if t["date"] >= split])})
     log.info("진입 비교 %s: %s", market, {r["name"]: (r["oos"].get("n"), round(r["oos"].get("avg_excess") or 0, 4)) for r in rows})
-    return {"market": market, "split": split.strftime("%Y-%m-%d"), "exit": C.TREND_EXIT, "cut": cut, "rows": rows,
+    pick = pick_entry({"rows": rows})
+    return {"market": market, "split": split.strftime("%Y-%m-%d"), "exit": C.TREND_EXIT, "cut": cut, "rows": rows, "pick": pick,
             "rescore_rule": rescore_rule, "pit": bool(mem),
             "note": "같은 청산·비용·유동성. 재구성 점수의 부호·기준선은 앞 60%에서만 정함. 뒤 40% 결과를 보고 다시 고치지 않음."}
+
+
+def pick_entry(ec: dict | None, min_gain: float = 0.002) -> str:
+    """사용자 결정(12/21): 앞 60%·뒤 40% 모두에서 현재 방식보다 지수 대비 초과수익이 min_gain 이상 높고,
+    거래 수가 충분한(앞 100·뒤 60건) 안이 있으면 그중 뒤 40% 초과수익이 가장 높은 안으로 실제 '매수' 신호를 바꾼다."""
+    if not ec:
+        return "current"
+    rows = {r["name"]: r for r in ec.get("rows", [])}
+    cur = rows.get("current")
+    if not cur:
+        return "current"
+    def ok(r):
+        i, o, ci, co = r["is"], r["oos"], cur["is"], cur["oos"]
+        if i.get("n", 0) < 100 or o.get("n", 0) < 60 or i.get("avg_excess") is None or o.get("avg_excess") is None:
+            return False
+        return (i["avg_excess"] > (ci.get("avg_excess") or -9) + min_gain and o["avg_excess"] > (co.get("avg_excess") or -9) + min_gain
+                and o.get("avg_ret", 0) > 0)
+    good = [r for n, r in rows.items() if n != "current" and ok(r)]
+    return max(good, key=lambda r: r["oos"]["avg_excess"])["name"] if good else "current"
+
+
+def live_entry_ok(kind: str, df: pd.DataFrame, row: dict, ec: dict | None) -> bool:
+    """오늘(마지막 봉) 기준으로 선택된 진입 조건을 만족하나. 검증과 같은 조건식."""
+    if len(df) < 70:
+        return False
+    c, v = df["close"], df["volume"]
+    if kind == "early_gc":
+        return bool(df["ma20"].iloc[-1] > df["ma60"].iloc[-1] and df["ma20"].iloc[-2] <= df["ma60"].iloc[-2]
+                    and df["ma60"].iloc[-1] > df["ma60"].iloc[-6] and c.iloc[-1] > df["ma20"].iloc[-1])
+    if kind == "breakout":
+        hi60, lo60 = float(df["high"].iloc[-61:-1].max()), float(df["low"].iloc[-61:-1].min())
+        return bool(c.iloc[-1] > hi60 and v.iloc[-1] >= 1.5 * df["vol50"].iloc[-1] and c.iloc[-1] > df["ma50"].iloc[-1]
+                    and (hi60 - lo60) / hi60 <= 0.35)
+    if kind == "no_ext":
+        return row.get("signal") == "매수" and float(c.iloc[-1] / df["ma20"].iloc[-1] - 1) <= 0.10
+    if kind == "rescore":
+        rule = (ec or {}).get("rescore_rule") or {}
+        parts, sign = row.get("buy_break") or {}, rule.get("signs") or {}
+        mu, sd = rule.get("mu") or {}, rule.get("sd") or {}
+        if not sign or not mu or row.get("signal") not in ("매수", "관심"):
+            return False
+        s2 = sum(sign[k] * ((parts.get(k, mu[k]) - mu[k]) / (sd.get(k) or 1)) for k in sign)
+        return s2 >= rule.get("threshold_is_p70", 9e9)
+    return row.get("signal") == "매수"

@@ -612,6 +612,24 @@ def build():
         if band and row["buy"] >= cut + band and row["signal"] == "매수":
             row["signal"] = "관심"
             row["tags"] = row.get("tags", []) + ["점수 과열 구간"]
+        # 진입 방식: 신호검증 '진입 비교'에서 앞·뒤 구간 모두 현재보다 나은 안이 있으면 그 조건으로 실제 '매수'를 바꿈 (사용자 결정 12/21)
+        ec = (st_sig.get("entry_compare") or {}).get(mk)
+        kind = (ec or {}).get("pick") or "current"
+        if kind != "current":
+            import sigtest as _SG
+            ok = _SG.live_entry_ok(kind, c["df"], row, ec)
+            blocked = any(str(t).startswith("실적 D-") for t in row.get("tags", [])) or "유동성 부족" in row.get("tags", []) \
+                or (row.get("tv20") is not None and row["tv20"] < C.MIN_TRADING_VALUE[mk])
+            if ok and not blocked:
+                e = float(c["df"]["close"].iloc[-1])
+                st_ = _SG._stop_for(c["df"], c["df"].index[-1], e)
+                row.update(signal="매수", entry=round(e, 2 if mk == "US" else 0), stop=round(st_, 2 if mk == "US" else 0),
+                           entry_type="현재가", risk_pct=(e - st_) / e)
+                row["tags"] = row.get("tags", []) + [f"진입: {_SG.ENTRY_NAME[kind]}"]
+            elif row["signal"] == "매수":
+                row["signal"] = "관심"
+                row["tags"] = row.get("tags", []) + [f"진입 방식 변경({_SG.ENTRY_NAME[kind]}) 조건 미충족"]
+        row["entry_method"] = kind
         row["exit_mode"] = mode
         if mode == "ma":
             row["exit_rule"] = "고정 목표 없음 · 종가 20일선 이탈 → 다음 날 30% 매도 · 종가 50일선 이탈 → 나머지 전량 매도 · 초기 손절선은 유지 · 목표가는 참고(52주 고점/2.5R)"
