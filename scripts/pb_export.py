@@ -33,7 +33,10 @@ def build(asof: str, out: dict, com_rows: list, sect: dict | None) -> dict:
 
     for key in ("trend", "value"):
         for r in out.get(key, []):
-            rec(r["market"], r["code"], r.get("name"))[key] = _strat(r)
+            x = rec(r["market"], r["code"], r.get("name"))
+            x[key] = _strat(r)
+            if r.get("earnings"):
+                x["earn"] = str(r["earnings"])[:10]   # 다음 실적 발표일(Quant Desk 실적 일정)
     for r in out.get("flow", []):
         rec("KR", r["code"], r.get("name"))["flow"] = {k: _n(r.get(k), 3) if isinstance(r.get(k), float) else r.get(k)
                                                        for k in ("int5", "int20", "f_int5", "i_int5", "both_run", "flow_asof")}
@@ -56,7 +59,8 @@ def build(asof: str, out: dict, com_rows: list, sect: dict | None) -> dict:
                     continue
                 levels[L["key"]] = [{"name": g.get("name"), "label": g.get("label"), "n": g.get("n"), "r5": _n(g.get("r5")),
                                      "r20": _n(g.get("r20")), "r60": _n(g.get("r60")), "up20": _n(g.get("up20")),
-                                     "f20": _n(g.get("f20"), 0), "i20": _n(g.get("i20"), 0)} for g in L.get("groups", [])]
+                                     "f20": _n(g.get("f20"), 0), "i20": _n(g.get("i20"), 0),
+                                     "top": [c for c in (g.get("codes") or [])[:5]]} for g in L.get("groups", [])]
             sectors[mk] = levels
     return {"asof": asof, "src": "Quant Desk (https://pbhyun.github.io/quant-desk/)",
             "note": "규칙 기반 계산·투자 권유 아님. trend/value: 0~100 매수·매도 점수와 신호, committee: 신규 진입(매수/관망/회피)·보유(보유/매도)",
