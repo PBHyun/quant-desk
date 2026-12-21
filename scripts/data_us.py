@@ -12,6 +12,10 @@ import config as C
 from util import log, now_kst, read_json, safe, session, write_json
 
 UNI_CACHE = os.path.join(C.STATE_DIR, "us_universe.json")
+# (12/21) 구성별 마지막 성공 목록. Nasdaq API 가 GitHub 서버에 응답하지 않을 때(12/18~) 축소된 목록이
+# us_universe.json 을 덮어써 나스닥·NYSE·나스닥100 이 통째로 빠지던 문제를 막음.
+UNI_PARTS = os.path.join(C.STATE_DIR, "us_universe_parts.json")
+UNI_PART_MAX_AGE = 45      # 저장본을 대신 쓸 수 있는 최대 일수 (지수 구성은 분기마다 바뀜)
 FUND_CACHE = os.path.join(C.STATE_DIR, "us_fundamentals.json")
 
 
@@ -20,7 +24,8 @@ def _wiki_table(url: str, sym_cols=("Symbol", "Ticker")) -> pd.DataFrame:
     for tb in pd.read_html(io.StringIO(html)):
         if isinstance(tb.columns, pd.MultiIndex):
             tb.columns = [" ".join(str(x) for x in c if "Unnamed" not in str(x)).strip() for c in tb.columns]
-        cols = {str(c).strip(): c for c in tb.columns}
+        # (12/21) 머리글 각주 '[1]' 제거 — 'Ticker[7]' 같은 머리글 때문에 나스닥100 표를 못 찾던 문제
+        cols = {re.sub(r"\[[^\]]*\]", "", str(c)).strip(): c for c in tb.columns}
         sym = next((cols[c] for c in cols if c in sym_cols or c.split(" ")[0] in sym_cols), None)
         if sym is None or len(tb) < 80:
             continue
@@ -86,33 +91,58 @@ def _watchlist() -> list[str]:
     return out
 
 
+def _part(name: str, fetch, min_rows: int, label: str) -> tuple[pd.DataFrame | None, str]:
+    """구성(sp500·ndx·nasdaq·nyse)별로 새로 받고, 실패하거나 너무 적으면 마지막 성공 저장본을 씀.
+    반환: (DataFrame 또는 None, 출처 설명)."""
+    parts = read_json(UNI_PARTS, {}) or {}
+    df = safe(fetch, None, label)
+    if df is not None and len(df) >= min_rows:
+        parts[name] = {"at": now_kst().strftime("%Y-%m-%d"),
+                       "rows": df[["code", "name", "sector"]].fillna("").to_dict("records")}
+        write_json(UNI_PARTS, parts)
+        return df, "새로 받음"
+    got = parts.get(name) or {}
+    rows, at = got.get("rows") or [], got.get("at")
+    if rows and at:
+        age = (now_kst().date() - pd.Timestamp(at).date()).days
+        if age <= UNI_PART_MAX_AGE:
+            log.warning("미국 유니버스 %s: 수집 실패 → %s 저장본 %d종목 사용 (%d일 전)", label, at, len(rows), age)
+            return pd.DataFrame(rows), f"저장본 {at}"
+        log.warning("미국 유니버스 %s: 저장본이 %d일 지나 사용 안 함", label, age)
+    return None, "없음"
+
+
 def universe() -> pd.DataFrame:
-    frames = []
+    frames, src = [], {}   # src: 구성별 출처(새로 받음 / 저장본 날짜)
     if C.US_INCLUDE_SP500:
-        df = safe(lambda: _wiki_table("https://en.wikipedia.org/wiki/List_of_S%26P_500_companies"), None, "S&P500 목록")
+        df, src["S&P500"] = _part("sp500", lambda: _wiki_table("https://en.wikipedia.org/wiki/List_of_S%26P_500_companies"), 450, "S&P500 목록")
         if df is not None:
             df["index"] = "S&P500"
             frames.append(df)
+    ndx = set()
     if C.US_INCLUDE_NDX:
-        # (12/12) 위키 표 구조가 바뀌어 매번 실패 → Nasdaq 공식 목록을 1순위, 위키는 대체
-        df = safe(_nasdaq100_api, None, "NDX 목록(Nasdaq)")
-        if df is None:
-            df = safe(lambda: _wiki_table("https://en.wikipedia.org/wiki/Nasdaq-100", ("Ticker", "Symbol", "Ticker symbol")), None, "NDX 목록(위키)")
+        # (12/12) Nasdaq 공식 목록 1순위, 위키 2순위 / (12/21) 둘 다 안 되면 마지막 성공 저장본
+        def _ndx():
+            d = safe(_nasdaq100_api, None, "NDX 목록(Nasdaq)")
+            if d is None:
+                d = _wiki_table("https://en.wikipedia.org/wiki/Nasdaq-100", ("Ticker", "Symbol", "Ticker symbol"))
+            return d
+        df, src["나스닥100"] = _part("ndx", _ndx, 90, "NDX 목록")
         if df is not None:
+            ndx = set(df["code"])
             df["index"] = "NDX"
             frames.append(df)
     if frames:
-        ndx = set(frames[-1]["code"]) if len(frames[-1]) and frames[-1]["index"].iloc[0] == "NDX" else set()
         uni = pd.concat(frames).drop_duplicates("code")
         uni["ndx"] = uni["code"].isin(ndx)   # (12/13) 나스닥100 소속 표시 — S&P500 과 겹치는 종목도 스크리너 '나스닥100' 에 나오게
         for ex, (mn, mx) in C.US_SCREEN.items():
-            scr = safe(lambda: _nasdaq_screener(ex, mn), None, f"스크리너 {ex}")
+            scr, src[ex] = _part(ex, lambda ex=ex, mn=mn: _nasdaq_screener(ex, mn), 20, f"스크리너 {ex}")
             if scr is None:
                 continue
             scr = scr[~scr["code"].isin(set(uni["code"]))].head(mx)[["code", "name", "sector"]]
             scr["index"] = "나스닥" if ex == "nasdaq" else "NYSE"
             uni = pd.concat([uni, scr], ignore_index=True)
-            log.info("스크리너 추가 %s %d 종목 (시총 %.0f억$ 이상)", ex, len(scr), mn / 1e8)
+            log.info("스크리너 추가 %s %d 종목 (시총 %.0f억$ 이상, %s)", ex, len(scr), mn / 1e8, src[ex])
         manual = list(dict.fromkeys(C.US_EXTRA + _watchlist()))
         extra = pd.DataFrame({"code": [t for t in manual if t not in set(uni["code"])]})
         extra["name"], extra["sector"], extra["index"] = extra["code"], "", "추가"
@@ -124,7 +154,8 @@ def universe() -> pd.DataFrame:
         uni = pd.DataFrame(cached)
     uni["market"] = "US"
     uni["ndx"] = uni["ndx"].fillna(False).astype(bool) if "ndx" in uni else (uni["index"] == "NDX")
-    log.info("미국 유니버스 %d 종목 (나스닥100 %d)", len(uni), int(uni["ndx"].sum()))
+    log.info("미국 유니버스 %d 종목 (나스닥100 %d) · 출처 %s", len(uni), int(uni["ndx"].sum()),
+             ", ".join(f"{k} {v}" for k, v in src.items()) or "전체 캐시")
     return uni
 
 
