@@ -216,6 +216,13 @@ def fundamentals(tickers: list[str]) -> dict[str, dict]:
         if t in cache and age(t) <= INFO_MAX_AGE:
             out[t] = cache[t]
     out["_ts"] = {t: ts[t] for t in out if not t.startswith("_") and ts.get(t)}
-    write_json(FUND_CACHE, out)
+    # 캐시는 요청 종목만이 아니라 기존 전체를 유지하며 덧붙여 저장 (12/21: 테마 추가종목 4개만 따로 부르자
+    # 캐시가 4종목으로 덮여 쓰이던 문제). 너무 오래된 것만 정리.
+    keep = {"_date": today}
+    for t, v in cache.items():
+        if not t.startswith("_") and age(t) <= INFO_MAX_AGE:
+            keep[t] = v
+    keep["_ts"] = {t: ts[t] for t in keep if not t.startswith("_") and ts.get(t)}
+    write_json(FUND_CACHE, keep)
     log.info("미국 펀더멘털: 갱신 %d / 대상 %d / 보유 %d (호출 제한 %d회)", got, len(due), len(out) - 2, rl["n"])
     return out

@@ -434,7 +434,7 @@ def _krx_flows(code: str, days: int = 60) -> list[dict]:
     return out
 
 
-def _flows_mobile(code: str, size: int = 60) -> list[dict]:
+def _flows_mobile(code: str, size: int = 60, before: str | None = None) -> list[dict]:
     """네이버 모바일 투자자별 매매동향 (필드명 방어적으로 읽음).
     전역 락으로 호출 간격 0.35초 이상 강제, 실패 시 최대 3회 재시도.
     pageSize는 60을 넘기면 서버가 빈 응답/타임아웃을 돌려주므로 60으로 상한을 둠 (2026-12-10 실측: 60 OK, 100/240 실패)."""
@@ -448,7 +448,8 @@ def _flows_mobile(code: str, size: int = 60) -> list[dict]:
                 _MOBILE_LAST["t"] = slot
             if slot > now:
                 time.sleep(slot - now)
-            j = session().get(f"https://m.stock.naver.com/api/stock/{code}/trend", params={"pageSize": size},
+            prm = {"pageSize": size, **({"bizdate": before} if before else {})}   # bizdate: 이 날짜 이전(과거) 페이지
+            j = session().get(f"https://m.stock.naver.com/api/stock/{code}/trend", params=prm,
                               headers={"Referer": "https://m.stock.naver.com/"}, timeout=12).json()
             items = j if isinstance(j, list) else (j.get("result") or j.get("trends") or [])
             if not items:
@@ -469,8 +470,64 @@ def _flows_mobile(code: str, size: int = 60) -> list[dict]:
             last_err = e
             if attempt < 2:
                 time.sleep(0.5 * (attempt + 1))
-    log.warning("네이버 모바일 수급 실패 %s: %s", code, last_err)
+    if not before:
+        log.warning("네이버 모바일 수급 실패 %s: %s", code, last_err)
     return []
+
+
+# ---------------- 수급 이력 소급 (12/21): 전 종목 약 1년까지 실행마다 조금씩 과거로 채움 ----------------
+FLOW_BF_DAYS = 370                                          # 목표: 오늘부터 약 1년 전까지
+FLOW_BF = {"calls": 0, "max": int(os.environ.get("QD_FLOW_BACKFILL", 800)), "dead": False, "got": 0, "codes": 0}
+_FLOW_BF_LOCK = threading.Lock()
+FLOW_BF_STATE = os.path.join(C.STATE_DIR, "flows_backfill.json")   # 상장일 등으로 더 과거가 없는 종목 기록
+
+
+def _flow_backfill(code: str, df: pd.DataFrame) -> pd.DataFrame:
+    """네이버 모바일 수급을 bizdate 로 과거 페이지(60일씩) 받아 앞에 붙임. 실행당 호출 상한(QD_FLOW_BACKFILL, 기본 800).
+    API 가 날짜 지정을 무시하면(같은 최근 자료 반환) 이번 실행 소급을 멈추고 경고."""
+    from util import now_kst, read_json, write_json
+    if FLOW_BF["dead"] or df is None or df.empty:
+        return df
+    target = pd.Timestamp(now_kst().date()) - pd.Timedelta(days=FLOW_BF_DAYS)
+    done = read_json(FLOW_BF_STATE, {}) or {}
+    oldest = pd.Timestamp(df.index.min())
+    if oldest <= target or done.get(code) == oldest.strftime("%Y-%m-%d"):
+        return df
+    add, counted = [], False
+    while oldest > target:
+        with _FLOW_BF_LOCK:
+            if FLOW_BF["dead"] or FLOW_BF["calls"] >= FLOW_BF["max"]:
+                break
+            FLOW_BF["calls"] += 1
+        rows = _flows_mobile(code, 60, before=(oldest - pd.Timedelta(days=1)).strftime("%Y%m%d"))
+        if not rows:
+            break
+        newest = max(r["date"] for r in rows)
+        older = [r for r in rows if r["date"] < oldest]
+        if newest >= oldest + pd.Timedelta(days=5) and not older:
+            with _FLOW_BF_LOCK:
+                if not FLOW_BF["dead"]:
+                    FLOW_BF["dead"] = True
+                    log.warning("수급 소급: 네이버 모바일이 과거 날짜 지정(bizdate)을 무시함 → 이번 실행 소급 중단 (앞으로 쌓이는 자료로만 늘어남)")
+            break
+        if not older:            # 더 과거 자료 없음 (상장일 등) → 다음 실행부터 건너뜀
+            with _FLOW_BF_LOCK:
+                d = read_json(FLOW_BF_STATE, {}) or {}
+                d[code] = oldest.strftime("%Y-%m-%d")
+                write_json(FLOW_BF_STATE, d)
+            break
+        add += older
+        oldest = min(r["date"] for r in older)
+        if not counted:
+            with _FLOW_BF_LOCK:
+                FLOW_BF["codes"] += 1
+            counted = True
+    if not add:
+        return df
+    new = pd.DataFrame(add).drop_duplicates("date").set_index("date")
+    with _FLOW_BF_LOCK:
+        FLOW_BF["got"] += len(new)
+    return pd.concat([new[~new.index.isin(df.index)], df]).sort_index()
 
 
 FLOW_MODE = {"mode": None, "pc_dead": False}
@@ -692,7 +749,9 @@ def flows_one(code: str) -> pd.DataFrame | None:
     df = pd.concat([old, new]) if not new.empty else old
     if df.empty:
         return None
-    df = df.drop_duplicates("date", keep="last").set_index("date").sort_index().tail(500)
+    df = df.drop_duplicates("date", keep="last").set_index("date").sort_index()
+    df = safe(lambda: _flow_backfill(code, df), df, f"수급 소급 {code}")
+    df = df.tail(500)
     write_json(path, [{"date": i.strftime("%Y-%m-%d"), **{k: (None if v != v else v) for k, v in r.items()}}
                       for i, r in df.iterrows()])
     return df
@@ -779,6 +838,10 @@ def bulk(uni: pd.DataFrame, with_flows=True) -> tuple[dict, dict]:
             if f is not None:
                 flows[code] = f
     log.info("국내 일봉 %d / 수급 %d 종목 수집", len(prices), len(flows))
+    if FLOW_BF["calls"]:
+        span = [len(v) for v in flows.values() if v is not None]
+        log.info("수급 소급: 호출 %d/%d · %d종목 · %d거래일 추가 · 종목당 보유 중앙값 %d거래일%s", FLOW_BF["calls"], FLOW_BF["max"],
+                 FLOW_BF["codes"], FLOW_BF["got"], int(np.median(span)) if span else 0, " (중단됨)" if FLOW_BF["dead"] else "")
     return prices, flows
 
 

@@ -23,7 +23,7 @@ HORIZONS = (5, 10, 20, 60, 120)
 GICS2Y = {"Information Technology": "Technology", "Health Care": "Healthcare", "Financials": "Financial Services",
           "Consumer Discretionary": "Consumer Cyclical", "Consumer Staples": "Consumer Defensive", "Materials": "Basic Materials"}
 LEVELS = {"KR": [("big", "대분류"), ("ind", "소분류"), ("theme", "테마")],
-          "US": [("big", "Sector"), ("ind", "Industry"), ("theme", "테마")]}
+          "US": [("big", "대분류"), ("ind", "소분류"), ("theme", "테마")]}
 
 
 def _f(x, nd=4):
@@ -115,6 +115,11 @@ def _stock_row(c: dict, d: dict) -> dict:
         r["gap20"] = _f(px / mas[2] - 1)
     hi = float(cl.tail(250).max())
     r["off_hi"] = _f(px / hi - 1) if hi else None           # 52주 고점 대비
+    if "volume" in df:
+        tv = (cl * df["volume"].astype(float)).tail(20)
+        if len(tv) >= 20 and tv.mean() > 0:
+            r["tv20"] = _f(tv.mean(), 0)                       # 20일 평균 거래대금
+            r["tv_chg"] = _f(tv.tail(5).mean() / tv.mean() - 1)  # 거래대금 증가율: 최근 5일 평균 ÷ 20일 평균 − 1
     f = c.get("fund") or {}
     r["mcap"] = _f(f.get("mcap"), 0)
     r["per"], r["pbr"] = _f(f.get("per"), 2), _f(f.get("pbr"), 2)
@@ -272,8 +277,10 @@ def build(ctxs: list[dict], d: dict, kr_ind: dict | None) -> dict:
             r["ind"] = kr_map.get(c["code"]) or ""
         else:
             info = c.get("_info") or usf.get(c["code"]) or {}
-            r["big"] = info.get("sector") or GICS2Y.get(c.get("sector") or "", c.get("sector") or "")
-            r["ind"] = info.get("industry") or ""
+            import sector_ko as K     # 미국 섹터·업종도 한글로 (영문 원문은 big_en·ind_en 에 보관)
+            r["big_en"] = info.get("sector") or GICS2Y.get(c.get("sector") or "", c.get("sector") or "")
+            r["ind_en"] = info.get("industry") or ""
+            r["big"], r["ind"] = K.sector(r["big_en"]), K.industry(r["ind_en"])
         r["themes"] = [t["name"] for t in themes if c["code"] in t["codes"]]
 
     saved = read_json(STATE, {}) or {}
@@ -331,6 +338,9 @@ def build(ctxs: list[dict], d: dict, kr_ind: dict | None) -> dict:
                 st["ytd"] = _f(_wavg([x.get("ytd") for x in rs], ws, equal))
                 st["up20"] = _f(np.mean([(x.get("r20") or 0) > 0 for x in rs]), 3)          # 20일 상승 종목 비율
                 st["above20"] = _f(np.mean([(x.get("gap20") or -1) > 0 for x in rs]), 3)     # 20일선 위 종목 비율
+                st["near_hi"] = _f(np.mean([(x.get("off_hi") if x.get("off_hi") is not None else -1) >= -0.05 for x in rs]), 3)  # 52주 고점 5% 이내
+                tvs = [(x.get("tv20") or 0, x.get("tv_chg")) for x in rs if x.get("tv_chg") is not None]
+                st["tv_chg"] = _f(sum(a * (1 + b) for a, b in tvs) / sum(a for a, _ in tvs) - 1) if tvs and sum(a for a, _ in tvs) else None
                 st["opm"] = _med([x.get("opm") for x in rs])
                 st["revg"] = _med([x.get("revg") for x in rs])
                 st["roe"] = _med([x.get("roe") for x in rs])
@@ -380,7 +390,7 @@ def _src(mk, key, kr_ind):
     if key == "theme":
         return "config/themes.txt (동일 비중)"
     if mk == "US":
-        return "Yahoo Finance sector" if key == "big" else "Yahoo Finance industry"
+        return "야후 파이낸스 섹터 (한글 표기)" if key == "big" else "야후 파이낸스 업종 (한글 표기)"
     if key == "big":
         return "KRX 업종 (없으면 DART 표준산업분류)"
     return (kr_ind or {}).get("src") or "수집 실패 — 다음 실행에 재시도"
@@ -405,7 +415,7 @@ def label_alerts(out: dict, mode: str | None) -> list[dict]:
                 old = (prev.get("labels") or {}).get(k, {})
                 rec = {"label": g.get("label", ""), "alerted": old.get("alerted", {})}
                 lb = rec["label"]
-                if lb in ALERT_ON and old.get("label") != lb and prev.get("labels") is not None:
+                if lb in ALERT_ON and old.get("label") != lb and k in (prev.get("labels") or {}):   # 새로 생긴 업종·테마는 첫 회 기준만 저장
                     last = rec["alerted"].get(lb)
                     if not last or (pd.Timestamp(today) - pd.Timestamp(last)).days >= ALERT_QUIET_DAYS:
                         rec["alerted"][lb] = today
