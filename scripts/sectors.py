@@ -412,12 +412,19 @@ def build(ctxs: list[dict], d: dict, kr_ind: dict | None) -> dict:
             equal = key == "theme"
             sl = sb.setdefault(key, {})
             gl = []
+            mem = sb.setdefault("_members", {}).setdefault(key, {})
             for g, codes in groups.items():
                 mon = _group_monthly(me, codes, mcap, equal)
                 old = sl.get(g, {})
+                sig = ",".join(sorted(codes))
+                changed = mem.get(g) is not None and mem.get(g) != sig
                 if key == "theme":       # 테마는 구성이 바뀌면 이력도 현재 구성으로 다시 계산
                     old = {}
-                old.update({m: v for m, v in mon.items() if m >= keep_from or m not in old})
+                if changed:              # 구성 종목이 바뀌면(보정·편입·편출) 일봉이 있는 달은 전부 새 구성으로 다시 계산
+                    old.update(mon)
+                else:
+                    old.update({m: v for m, v in mon.items() if m >= keep_from or m not in old})
+                mem[g] = sig
                 sl[g] = dict(sorted(old.items()))
                 rs = [rows[(mk, c)] for c in codes]
                 ws = [x.get("mcap") for x in rs]
@@ -450,7 +457,7 @@ def build(ctxs: list[dict], d: dict, kr_ind: dict | None) -> dict:
                                 if len(v) > j and v[j] is not None:
                                     x[j] = (x[j] or 0.0) + v[j]
                     fs = sb.setdefault("_flow", {}).setdefault(key, {})
-                    fo = {} if key == "theme" else fs.get(g, {})
+                    fo = {} if key == "theme" or changed else fs.get(g, {})
                     rnd = lambda v: [round(v[0]), round(v[1])] + [None if x is None else round(x) for x in v[2:]]
                     fo.update({m: rnd(v) for m, v in fnew.items() if m >= keep_from or m not in fo or
                                (any(x is not None for x in v[2:]) and all(x is None for x in fo[m][2:]))})
