@@ -20,7 +20,8 @@ STATE = os.path.join(C.STATE_DIR, "news_themes.json")
 KW_FILE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "config", "news_keywords.txt")
 MI_URL = "https://pbhyun.github.io/Macro-insight/data/market.json"
 GENERAL = ["특징주", "관련주 강세", "수혜주", "테마주 급등", "상한가", "코스닥 급등"]
-SPIKE_MIN, SPIKE_X = 5, 3.0          # 기사 5건 이상 + 7일 평균의 3배 이상 = 급증
+SPIKE_MIN, SPIKE_X = 5, 3.0
+NOISE = {"분석", "앞두고", "신규", "오늘의", "주요", "대표", "국내외", "최근", "이번주", "다음주", "올해", "내년", "주간", "증권", "투자자"}          # 기사 5건 이상 + 7일 평균의 3배 이상 = 급증
 STOP = {"관련", "테마", "수혜", "국내", "글로벌", "한국", "미국", "중국", "증시", "코스피", "코스닥", "외국인", "기관", "개인",
         "오늘", "이번", "주식", "종목", "투자", "시장", "급등", "강세", "약세", "상승", "하락", "특징", "기대", "소식"}
 
@@ -137,10 +138,12 @@ def build(themes: list[dict], names: dict, mode: str | None) -> dict:
     # 새 테마 키워드: '○○ 관련주·수혜주·테마주'
     known = " ".join(t["name"] for t in themes) + " " + " ".join(w for v in terms.values() for w in v[0])
     newkw = {}
+    names_set = set(names.values())
     for a in al:
-        for m in re.finditer(r"([가-힣A-Za-z0-9·]{2,12})\s*(?:관련주|수혜주|테마주|테마)", a["title"]):
+        for m in re.finditer(r"([가-힣A-Za-z0-9·]{2,12})\s*(?:관련주|수혜주|테마주)", a["title"]):
             k = m.group(1)
-            if k in STOP or k.lower() in known.lower():
+            if k in STOP or k in NOISE or k.lower() in known.lower() or re.search(r"(에|의|을|를|은|는|이|가|로|와|과|도|만|서)$", k) \
+                    or k in names_set:
                 continue
             newkw.setdefault(k, []).append({kk: a[kk] for kk in ("title", "link", "source", "time")})
     newkw = sorted(({"kw": k, "n": len(v), "heads": v[:4]} for k, v in newkw.items()), key=lambda x: -x["n"])[:20]
