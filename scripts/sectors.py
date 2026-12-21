@@ -51,6 +51,9 @@ def read_themes() -> list[dict]:
         code = code.strip()
         if not code:
             continue
+        if code.startswith("@"):                # '@소분류명' = 그 소분류 종목 전부 (소분류 파일이 바뀌면 같이 따라감)
+            cur.setdefault("refs", []).append(code[1:].strip())
+            continue
         us_sec = cur["name"].startswith("(US)")      # '(US)'로 시작하는 테마만 미국 티커, 나머지는 국내 종목명·코드 (LS·SKC 같은 영문 국내명 오인 방지)
         if (not us_sec and re.fullmatch(KR_CODE, code)) or (us_sec and re.fullmatch(r"[A-Z][A-Z0-9.\-]{0,9}", code)):
             cur["codes"].append(code)
@@ -58,7 +61,7 @@ def read_themes() -> list[dict]:
                 cur["names"][code] = memo.strip()
         else:                                   # 국내 종목명 → build 에서 코드로 변환
             cur.setdefault("raw", []).append(code)
-    return [t for t in out if t["codes"] or t.get("raw")]
+    return [t for t in out if t["codes"] or t.get("raw") or t.get("refs")]
 
 
 KR_CODE = r"[0-9][0-9A-Z]{5}"     # 국내 종목코드 (2024~ 신규 상장은 영문 섞인 코드, 예: 0008Z0)
@@ -407,7 +410,16 @@ def build(ctxs: list[dict], d: dict, kr_ind: dict | None) -> dict:
             r["big_en"] = info.get("sector") or GICS2Y.get(c.get("sector") or "", c.get("sector") or "")
             r["ind_en"] = info.get("industry") or ""
             r["big"], r["ind"] = K.sector(r["big_en"]), K.industry(r["ind_en"])
-        r["themes"] = [t["name"] for t in themes if c["code"] in t["codes"]]
+    # '@소분류' 참조 테마 → 그 소분류 종목으로 채움 (소분류가 다 정해진 뒤)
+    for t in themes:
+        for ref in t.pop("refs", []):
+            mem = [code for (mk_, code), r_ in rows.items() if mk_ == "KR" and r_.get("ind") == ref]
+            if mem:
+                t["codes"] += [m_ for m_ in mem if m_ not in t["codes"]]
+            else:
+                fix_miss.append(f"테마 {t['name']}: @{ref} (그런 소분류 없음)")
+    for (mk_, code), r in rows.items():
+        r["themes"] = [t["name"] for t in themes if code in t["codes"] and (mk_ == "KR") != t["name"].startswith("(US)")]
 
     saved = read_json(STATE, {}) or {}
     cur = now_kst().strftime("%Y-%m")
