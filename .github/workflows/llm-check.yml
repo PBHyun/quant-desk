@@ -36,7 +36,7 @@ jobs:
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
         run: |
-          pip install -q requests urllib3 >/dev/null
+          pip install -q -r requirements.txt >/dev/null
           cd scripts && python3 - <<'PY'
           import os, json
           from util import session
