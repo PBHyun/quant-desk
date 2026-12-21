@@ -23,9 +23,11 @@ CUTS = [55, 60, 65, 70, 75, 80, 85, 90]
 SELL_MAX = {"trend": 30, "flow": 25}
 MIN_N = {"is": 40, "oos": 20}
 WARMUP = 130
-VERSION = 2
+VERSION = 3   # v3: 기본 청산을 이평선 추적 익절(config.TREND_EXIT)로
 VARIANTS = {   # 이름: (청산 방식, 넓은 손절, 시장 필터, 점수 상한)
     "base": ("fixed", False, False, None),
+    "ma": ("ma", False, False, None),
+    "ma_mkt": ("ma", False, True, None),
     "trail": ("trail", False, False, None),
     "wide_trail": ("trail", True, False, None),
     "base_mkt": ("fixed", False, True, None),
@@ -34,7 +36,7 @@ VARIANTS = {   # 이름: (청산 방식, 넓은 손절, 시장 필터, 점수 �
     "band": ("fixed", False, False, 15),
     "band_trail_mkt": ("trail", False, True, 15),
 }
-VAR_NAME = {"base": "기본(고정 목표·40일)", "trail": "추적 손절", "wide_trail": "넓은 손절+추적", "base_mkt": "기본+시장 필터",
+VAR_NAME = {"ma": "20일선 30%·50일선 전량 (현재 적용)", "ma_mkt": "20·50일선 청산+시장 필터", "base": "고정 목표·40일 (이전 방식)", "trail": "추적 손절", "wide_trail": "넓은 손절+추적", "base_mkt": "기본+시장 필터",
             "trail_mkt": "추적+시장 필터", "wide_trail_mkt": "넓은 손절+추적+시장 필터", "band": "점수 상한(기준~+15점)",
             "band_trail_mkt": "점수 상한+추적+시장 필터"}
 
@@ -74,7 +76,8 @@ def _evaluate(strategy: str, market: str, cands: list[dict], dfs: dict) -> list[
     res = []
     for cd in cands:
         sig = {"strategy": strategy, "market": market, "code": cd["code"], "entry": cd["entry"], "stop": cd["stop"],
-               "target": cd["target"], "entry_type": cd["entry_type"], "asof": cd["date"].strftime("%Y-%m-%d"), "date": cd["date"]}
+               "target": cd["target"], "entry_type": cd["entry_type"], "asof": cd["date"].strftime("%Y-%m-%d"), "date": cd["date"],
+               "exit_mode": C.TREND_EXIT if strategy == "trend" else "fixed"}
         e = tracker._eval(sig, dfs[cd["code"]])
         if e.get("status") not in ("손절", "목표달성", "만기청산", "추적청산"):
             continue
@@ -215,7 +218,7 @@ def run_strategy(strategy: str, market: str, dfs: dict, flows: dict | None = Non
     for y in sorted({t["date"].year for t in tk_live}):
         years.append({"year": int(y), **_stats([t for t in tk_live if t["date"].year == y])})
     # 개선안 비교 (추세추종만): 같은 기준점, 같은 신호로 청산·필터 규칙만 바꿔 비교
-    variants, rec = [], "base"
+    variants, rec = [], ("ma" if C.TREND_EXIT == "ma" else "base")
     if strategy == "trend":
         cut_v = best["cut"] if apply else default
         above = None
@@ -228,9 +231,10 @@ def run_strategy(strategy: str, market: str, dfs: dict, flows: dict | None = Non
             variants.append({"name": name, "label": VAR_NAME[name], "all": _stats(tv),
                              "is": _stats([t for t in tv if t["date"] < split]), "oos": _stats([t for t in tv if t["date"] >= split])})
         key = "avg_excess" if bench is not None else "avg_ret"
-        base_v = next((v for v in variants if v["name"] == "base"), None)
+        live_name = "ma" if C.TREND_EXIT == "ma" else "base"
+        base_v = next((v for v in variants if v["name"] == live_name), None)
         def better(v):
-            if v["name"] == "base" or not base_v:
+            if v["name"] == live_name or not base_v:
                 return False
             i, o, bi, bo = v["is"], v["oos"], base_v["is"], base_v["oos"]
             if i.get("n", 0) < 100 or o.get("n", 0) < 60:   # 필터로 거래가 너무 줄어든 안은 우연일 수 있어 제외

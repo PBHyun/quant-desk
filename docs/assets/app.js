@@ -222,7 +222,7 @@ function macroChart(key) {
 
 /* ---------------- 전략 탭 ---------------- */
 const STRAT = {
-  trend: {title: '추세추종 · 이평선 정배열 진입', desc: '5>10>20>60>120일선 정배열이 막 완성됐거나(진입 D+N) 임박한 종목. 10일선 근처면 현재가, 멀면 10일선 눌림 대기. 손절 = 20일선−0.5ATR 또는 10일 저점, 목표 = 52주 고점 또는 2.5R.',
+  trend: {title: '추세추종 · 이평선 정배열 진입', desc: '5>10>20>60>120일선 정배열이 막 완성됐거나(진입 D+N) 임박한 종목. 10일선 근처면 현재가, 멀면 10일선 눌림 대기. 손절 = 20일선−0.5ATR 또는 10일 저점. 청산(12/21 변경) = 고정 목표 없이 종가 20일선 이탈 시 30% 매도, 50일선 이탈 시 나머지 전량 매도 · 표의 목표가는 참고용(52주 고점 또는 2.5R).',
     ind: r => `정배열 <b>${r.aligned_pairs}/4</b>${r.aligned_days ? ` <span class="dim">D+${r.aligned_days}</span>` : ''}<br>20일 이격 <span class="${cls(r.gap20)}">${pct(r.gap20)}</span> · RSI <b>${isNum(r.rsi) ? r.rsi.toFixed(0) : '-'}</b>`,
     head: '추세 지표'},
   value: {title: '가치투자 · 저평가 + 질 + 기술적 확인', desc: '업종 대비 저PER·저PBR + 고ROE 백분위와 적정가(정당 PBR = ROE ÷ 자기자본비용 × BPS) 대비 상승여력. 120일선 하락추세는 가치함정 감점. 목표 = 적정가(최대 +60%).',
@@ -448,7 +448,7 @@ async function detail(k, mk, code, planOverride) {
       <div><small>손절가</small><b class="down">${price(r.stop, mk)}</b> <span class="small dim">${pct(-r.risk_pct)}</span></div>
       <div><small>목표가</small><b class="up">${price(r.target, mk)}</b> <span class="small dim">${pct(r.reward_pct)}</span></div>
       <div><small>손익비</small><b>${f2(r.rr, 2)}</b></div><div><small>보유기간</small><b style="font-size:14px">${esc(r.horizon || '-')}</b></div></div>
-      ${r.exit_rule ? `<div class="note small" style="margin:6px 0"><b>청산 규칙 (검증 통과안 적용)</b> ${esc(r.exit_rule)}</div>` : ''}` : ''}
+      ${r.exit_rule ? `<div class="note small" style="margin:6px 0"><b>청산 규칙</b> ${esc(r.exit_rule)}</div>` : ''}` : ''}
     <div class="legend"><span><i style="background:#f5b021"></i>MA5</span><span><i style="background:#ff7ab6"></i>MA10</span><span><i style="background:#20d3c2"></i>MA20</span><span><i style="background:#7c9cff"></i>MA60</span><span><i style="background:#a78bfa"></i>MA120</span><span><i style="background:#8b94a7"></i>매물대(POC)</span></div>
     <div id="dc" class="chart"></div>
     <div class="grid g2" style="margin-top:12px">

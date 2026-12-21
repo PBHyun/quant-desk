@@ -68,6 +68,8 @@ def walk(bars: pd.DataFrame, fill_px: float, stop: float, target: float, mode: s
             if n + 1 >= max_days:
                 return {"status": "만기청산", "exit": float(c[n]), "closed": str(idx[n].date())}
         return {"status": "보유중", "exit": float(c[-1])}
+    if mode == "ma":
+        return walk_ma(bars, fill_px, stop)
     risk = fill_px - stop
     part_px = fill_px + TRAIL["part_r"] * risk
     st, hi, half = stop, fill_px, None
@@ -89,6 +91,52 @@ def walk(bars: pd.DataFrame, fill_px: float, stop: float, target: float, mode: s
             return {"status": "만기청산", "exit": float(c[n]), "closed": str(idx[n].date()), "ret_blend": ret, "partial": bool(half)}
     ret = (0.5 * (half / fill_px - 1) + 0.5 * (c[-1] / fill_px - 1)) if half else c[-1] / fill_px - 1
     return {"status": "보유중", "exit": float(c[-1]), "ret_blend": ret, "partial": bool(half)}
+
+
+MA_EXIT = {"first_ma": "ma20", "first_frac": 0.30, "final_ma": "ma50", "max_days": 250}
+
+
+def walk_ma(bars: pd.DataFrame, fill_px: float, stop: float) -> dict:
+    """이평선 추적 익절 (사용자 결정 2026-12-21): 고정 목표 없음.
+    - 초기 손절선(진입 근거 훼손)은 그대로: 장중 저가가 닿으면 전량 손절
+    - 종가가 20일선 아래로 처음 마감 → 다음 날 시가에 30% 매도
+    - 종가가 50일선 아래로 마감 → 다음 날 시가에 남은 전량 매도
+    - 최대 250거래일 (넘으면 종가 청산)
+    큰 추세의 꼬리 수익을 자르지 않는 대신, 청산이 늦어 되돌림을 일부 내주는 구조."""
+    o, l, c = (bars[k].to_numpy(float) for k in ("open", "low", "close"))
+    m1 = bars[MA_EXIT["first_ma"]].to_numpy(float) if MA_EXIT["first_ma"] in bars else np.full(len(bars), np.nan)
+    m2 = bars[MA_EXIT["final_ma"]].to_numpy(float) if MA_EXIT["final_ma"] in bars else np.full(len(bars), np.nan)
+    idx = bars.index
+    f1 = MA_EXIT["first_frac"]
+    sold1 = None          # 20일선 이탈로 판 가격
+    pend1 = pend2 = False  # 전날 종가 기준 이탈 → 오늘 시가 체결 대기
+    for n in range(len(bars)):
+        op = o[n] if n > 0 else fill_px
+        rest = 1 - f1 if sold1 is not None else 1.0
+        if pend2:
+            px = float(op)
+            ret = (f1 * (sold1 / fill_px - 1) if sold1 is not None else 0) + rest * (px / fill_px - 1)
+            return {"status": "추적청산", "exit": px, "closed": str(idx[n].date()), "ret_blend": ret, "partial": sold1 is not None,
+                    "exit_reason": "50일선 이탈"}
+        if pend1 and sold1 is None:
+            sold1 = float(op)
+            pend1 = False
+            rest = 1 - f1
+        if l[n] <= stop:
+            px = float(min(stop, op))
+            ret = (f1 * (sold1 / fill_px - 1) if sold1 is not None else 0) + rest * (px / fill_px - 1)
+            return {"status": "손절" if sold1 is None else "추적청산", "exit": px, "closed": str(idx[n].date()), "ret_blend": ret,
+                    "partial": sold1 is not None, "exit_reason": "초기 손절선"}
+        if m2[n] == m2[n] and c[n] < m2[n]:
+            pend2 = True
+        elif sold1 is None and m1[n] == m1[n] and c[n] < m1[n]:
+            pend1 = True
+        if n + 1 >= MA_EXIT["max_days"]:
+            ret = (f1 * (sold1 / fill_px - 1) if sold1 is not None else 0) + rest * (c[n] / fill_px - 1)
+            return {"status": "만기청산", "exit": float(c[n]), "closed": str(idx[n].date()), "ret_blend": ret, "partial": sold1 is not None}
+    rest = 1 - f1 if sold1 is not None else 1.0
+    ret = (f1 * (sold1 / fill_px - 1) if sold1 is not None else 0) + rest * (c[-1] / fill_px - 1)
+    return {"status": "보유중", "exit": float(c[-1]), "ret_blend": ret, "partial": sold1 is not None}
 
 
 def update(new_signals: list[dict], prices: dict, today: str) -> dict:

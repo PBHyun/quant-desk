@@ -602,9 +602,9 @@ def build():
     def apply_variant(row, c, mk):
         spec = var_spec.get(mk)
         if not spec:
-            row["exit_mode"] = "fixed"
-            return row
+            spec = [C.TREND_EXIT, False, False, None]
         mode, wide, mkt, band = spec
+        mode = C.TREND_EXIT if C.TREND_EXIT == "ma" else mode   # 사용자 결정: 청산은 이평선 추적 익절로 고정(필터는 검증 추천을 따름)
         cut = cuts.get(f"trend_{mk}") or 70
         if mkt and not mkt_ok[mk] and row["signal"] == "매수":
             row["signal"] = "관심"
@@ -613,6 +613,8 @@ def build():
             row["signal"] = "관심"
             row["tags"] = row.get("tags", []) + ["점수 과열 구간"]
         row["exit_mode"] = mode
+        if mode == "ma":
+            row["exit_rule"] = "고정 목표 없음 · 종가 20일선 이탈 → 다음 날 30% 매도 · 종가 50일선 이탈 → 나머지 전량 매도 · 초기 손절선은 유지 · 목표가는 참고(52주 고점/2.5R)"
         if mode == "trail" and row.get("entry") and row.get("stop"):
             e = float(row["entry"])
             stop = float(row["stop"])
@@ -795,7 +797,7 @@ def build():
     sg_state = os.path.join(C.STATE_DIR, "sigtest_result.json")
     _sg_prev = read_json(sg_state, {}) or {}
     weekly_due = os.environ.get("QD_BACKTEST") == "1" or (
-        d["mode"] == "LIVE" and (_sg_prev.get("week") != wk or _sg_prev.get("version", 1) < 2
+        d["mode"] == "LIVE" and (_sg_prev.get("week") != wk or _sg_prev.get("version", 1) < 3
                                  or "rebal_days" not in ((read_json(bt_state, {}) or {}).get("rules") or {})))   # 검증·운용 규칙이 바뀌면 바로 재실행
     elapsed = (now_kst() - t0).total_seconds() / 60
     mark("전략·위원회·모의매매")
