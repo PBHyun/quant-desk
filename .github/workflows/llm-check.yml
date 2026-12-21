@@ -17,13 +17,14 @@ jobs:
           key = os.environ.get("ANTHROPIC_API_KEY", "")
           print("키 길이:", len(key), "| 앞부분:", key[:7] + "…" if key else "(없음)")
           model = os.environ.get("QD_LLM_MODEL") or "claude-haiku-5-5"
-          req = urllib.request.Request("https://api.anthropic.com/v1/messages",
-              data=json.dumps({"model": model, "max_tokens": 20, "messages": [{"role": "user", "content": "OK 한 단어로 답해"}]}).encode(),
-              headers={"x-api-key": key, "anthropic-version": "2023-06-01", "content-type": "application/json"})
-          try:
-              r = json.load(urllib.request.urlopen(req, timeout=60))
-              print("성공 · 모델", model, "· 응답:", "".join(b.get("text", "") for b in r.get("content", [])))
-          except urllib.error.HTTPError as e:
-              body = e.read().decode()[:500]
-              print("실패 HTTP", e.code, "· 모델", model, "·", body)
+          for label, extra in (("기본", {}), ("thinking 끔", {"thinking": {"type": "disabled"}})):
+              req = urllib.request.Request("https://api.anthropic.com/v1/messages",
+                  data=json.dumps({"model": model, "max_tokens": 300, "messages": [{"role": "user", "content": "OK 한 단어로 답해"}], **extra}).encode(),
+                  headers={"x-api-key": key, "anthropic-version": "2023-06-01", "content-type": "application/json"})
+              try:
+                  r = json.load(urllib.request.urlopen(req, timeout=60))
+                  print(f"[{label}] 성공 · 모델 {model} · stop={r.get('stop_reason')} · 블록={[b.get('type') for b in r.get('content', [])]} · 응답:",
+                        "".join(b.get("text", "") for b in r.get("content", [])), "· usage", r.get("usage"))
+              except urllib.error.HTTPError as e:
+                  print(f"[{label}] 실패 HTTP", e.code, "· 모델", model, "·", e.read().decode()[:400])
           PY
