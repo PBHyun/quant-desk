@@ -190,12 +190,12 @@ function viewMacro() {
   }
   const F = flowsHtml();
   $('#app').innerHTML = `<h2>시황</h2>
-    ${toc([['regime', '레짐'], ['flows', '자금 흐름'], notable.length ? ['notable', '눈에 띄는 변동'] : null, ['mkt', '시장 지표'], ['econ', '경제지표'], ['sector', '섹터'], ['sent', '시장 심리'], ['cal', '일정']])}
+    ${toc([['regime', '레짐'], ['flows', '자금 흐름'], notable.length ? ['notable', '눈에 띄는 변동'] : null, ['mkt', '시장 지표'], ['econ', '경제지표'], ['sent', '시장 심리'], ['cal', '일정']])}
     ${sec('regime', '매크로 레짐', '0 방어 ↔ 100 공격 · 권장 주식 비중', regime)}
     ${sec('flows', '자금 흐름', '돈이 어디서 빠져 어디로 갔나', F.h)}
     ${notable.length ? sec('notable', '눈에 띄는 변동', '하루 변동폭이 최근 1년 상위 5%', `<div class="grid gcards">${notable.map(mcard).join('')}</div>`) : ''}
     ${sec('mkt', '시장 지표', '지수·금리·환율·원자재·신용 · 카드를 누르면 차트', mk)}
-    <div id="mmwrap"><div class="empty">경제지표·섹터·일정 불러오는 중…</div></div>`;
+    <div id="mmwrap"><div class="empty">경제지표·일정 불러오는 중…</div></div>`;
   F.after();
   renderMM();
 }
@@ -1497,7 +1497,7 @@ async function renderMM() {
   const box = $('#mmwrap'); if (!box) return;
   const M = await mmLoad();
   if (!$('#mmwrap')) return;
-  if (!M) { const sb = await sectorBlock(); if (!$('#mmwrap')) return; box.innerHTML = `<div class="note">Macro Insight 데이터(경제지표·심리·일정)를 불러오지 못했습니다. <a href="${MM_SITE}" target="_blank">Macro Insight 열기</a></div>` + sb; return; }
+  if (!M) { box.innerHTML = `<div class="note">Macro Insight 데이터(경제지표·심리·일정)를 불러오지 못했습니다. <a href="${MM_SITE}" target="_blank">Macro Insight 열기</a></div>`; return; }
   const S = M.macro_summary || {}, sig = qdSignals();
   document.querySelectorAll('.mmdup').forEach(e => e.remove());
   let h = `<div class="card"><div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center"><span class="tag" style="color:var(--up);border-color:var(--up)">금리↑ 요인 ${S.hawk ?? '-'}</span><span class="tag" style="color:var(--down);border-color:var(--down)">금리↓ 요인 ${S.dove ?? '-'}</span><span class="tag">중립 ${S.flat ?? '-'}</span></div>
@@ -1511,7 +1511,6 @@ async function renderMM() {
     ${m.next ? `<div class="small" style="margin-top:3px">다음 발표 <b>${fd(m.next.date)} ${esc(m.next.time)}</b>${m.next.fc ? ` · 예상 <b>${esc(m.next.fc)}</b>` : ''}</div>` : ''}
     ${spark((m.series || []).slice(-60), 60)}</div>`).join('')}</div>`;
   h = sec('econ', '경제지표', `Macro Insight ${esc((M.updated || '').slice(0, 16).replace('T', ' '))} 수집 · 규칙 기반 참고용 해석 · <a href="${MM_SITE}#macro" target="_blank">자세히 →</a>`, h);
-  h += await sectorBlock();
   // 심리
   h += sec('sent', '시장 심리', '전일 · 1주 · 1개월 · 1년 전과 비교', `<div class="grid gcards">${(M.sentiment || []).map((s, i) => `<div class="card click mcard" onclick="mmSent(${i})">
     <div class="t"><span>${esc(s.name)}</span><span class="dim">${fd(s.date)}</span></div><div class="v">${s.now == null ? '-' : s.scale === 'vix' ? s.now.toFixed(2) : s.now} <span class="small muted">${esc(s.label || '')}</span></div>
