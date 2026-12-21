@@ -21,7 +21,7 @@ from util import log, read_json, write_json
 PATH = os.path.join(C.STATE_DIR, "pit_members.json")
 INDEX = {"KOSPI200": "1028", "KOSDAQ150": "2203"}
 START = "2021-01-01"
-MAX_NEW = 24          # 실행당 새로 받는 달 수 (KRX 부하·실행시간 제한)
+MAX_NEW = 80          # 실행당 지수별 최대 개월 수 (2021~ 약 72개월 → 한 번에 채움, 0.3초 간격)
 
 
 def _month_starts(start: str, end: pd.Timestamp) -> list[pd.Timestamp]:
@@ -42,7 +42,7 @@ def collect(today: pd.Timestamp | None = None) -> dict:
         have = st.setdefault(name, {})
         for d in _month_starts(START, today):
             key = d.strftime("%Y-%m-%d")
-            if key in have or got >= MAX_NEW * 2:
+            if key in have or got >= MAX_NEW * len(INDEX):
                 continue
             try:
                 codes = stock.get_index_portfolio_deposit_file(tk, d.strftime("%Y%m%d"), alternative=True)
