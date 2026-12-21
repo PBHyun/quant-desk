@@ -48,15 +48,20 @@ def read_themes() -> list[dict]:
         if not s or s.startswith("#") or cur is None:
             continue
         code, _, memo = s.partition("#")
-        code = code.strip().upper()
-        if not re.fullmatch(r"\d{6}|[A-Z][A-Z0-9.\-]{0,9}", code):
+        code = code.strip()
+        if not code:
             continue
-        cur["codes"].append(code)
-        if memo.strip():
-            cur["names"][code] = memo.strip()
-    return [t for t in out if t["codes"]]
+        us_sec = cur["name"].startswith("(US)")      # '(US)'로 시작하는 테마만 미국 티커, 나머지는 국내 종목명·코드 (LS·SKC 같은 영문 국내명 오인 방지)
+        if (not us_sec and re.fullmatch(KR_CODE, code)) or (us_sec and re.fullmatch(r"[A-Z][A-Z0-9.\-]{0,9}", code)):
+            cur["codes"].append(code)
+            if memo.strip():
+                cur["names"][code] = memo.strip()
+        else:                                   # 국내 종목명 → build 에서 코드로 변환
+            cur.setdefault("raw", []).append(code)
+    return [t for t in out if t["codes"] or t.get("raw")]
 
 
+KR_CODE = r"[0-9][0-9A-Z]{5}"     # 국내 종목코드 (2024~ 신규 상장은 영문 섞인 코드, 예: 0008Z0)
 FIX = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "config", "kr_industry_fix.txt")
 
 
@@ -91,19 +96,21 @@ def resolve_fix(fix: list[dict], ctxs: list[dict], mode: str | None) -> tuple[di
         by_name.setdefault(norm(v["name"]), code)
     mp, miss = {}, []
     for f in fix:
+        if not f.get("ind"):
+            continue
         for it in f["items"]:
-            code = it if re.fullmatch(r"\d{6}", it) else by_name.get(norm(it))
+            code = it if re.fullmatch(KR_CODE, it) else by_name.get(norm(it))
             if code:
                 mp[code] = f["ind"]
             else:
                 miss.append(f"{f['ind']}: {it}")
     if miss:
         log.warning("소분류 보정: 못 찾은 종목 %s", ", ".join(miss))
-    return mp, listing, miss
+    return mp, listing, miss, by_name, norm
 
 
 def _mk_of(code: str) -> str:
-    return "KR" if re.fullmatch(r"\d{6}", code) else "US"
+    return "KR" if re.fullmatch(KR_CODE, code) else "US"
 
 
 def fetch_extras(themes: list[dict], have: set, mode: str, fix_codes: dict | None = None, listing: dict | None = None) -> list[dict]:
@@ -126,12 +133,20 @@ def fetch_extras(themes: list[dict], have: set, mode: str, fix_codes: dict | Non
         import data_fin
         import data_kr
         fin = safe(lambda: data_fin.collect("KR", kr), {}, "테마 추가종목 재무") or {}
-        for c in kr:
-            li = listing.get(c) or {}
-            df = safe(lambda c=c: data_kr.ohlcv_one(c, li.get("market") or "KOSDAQ"), None, f"추가종목 {c}")
-            if df is None or len(df) < 30:
+        from concurrent.futures import ThreadPoolExecutor
+
+        def get(c):
+            li_ = listing.get(c) or {}
+            df_ = safe(lambda: data_kr.ohlcv_one(c, li_.get("market") or "KOSDAQ"), None, f"추가종목 {c}")
+            if df_ is None or len(df_) < 30:
+                return c, None, None
+            return c, df_, safe(lambda: data_kr.flows_one(c), None, f"추가종목 수급 {c}")
+        with ThreadPoolExecutor(4) as ex:
+            got = list(ex.map(get, kr))
+        for c, df, fl in got:
+            if df is None:
                 continue
-            fl = safe(lambda c=c: data_kr.flows_one(c), None, f"추가종목 수급 {c}")
+            li = listing.get(c) or {}
             p = (fin.get(c) or [{}])
             per, roe = li.get("per"), li.get("roe")
             out.append({"code": c, "name": li.get("name") or want[("KR", c)], "market": "KR", "exchange": li.get("market", ""),
@@ -217,6 +232,13 @@ def _stock_row(c: dict, d: dict) -> dict:
                 return float((fl[q].fillna(0) * cl.reindex(fl.index).ffill()).fillna(0).tail(20).sum())
             return None
         r["f20"], r["i20"] = _f(amt("foreign_amt", "foreign"), 0), _f(amt("inst_amt", "inst"), 0)
+        def amt5(a, q):
+            if a in fl and fl[a].notna().tail(5).sum() >= 3:
+                return float(fl[a].fillna(0).tail(5).sum())
+            if q in fl:
+                return float((fl[q].fillna(0) * cl.reindex(fl.index).ffill()).fillna(0).tail(5).sum())
+            return None
+        r["f5"], r["i5"] = _f(amt5("foreign_amt", "foreign"), 0), _f(amt5("inst_amt", "inst"), 0)
     return r
 
 
@@ -345,7 +367,21 @@ def _labels(series: dict, months: list[str], cur: str, ranks: dict, bench: dict)
 def build(ctxs: list[dict], d: dict, kr_ind: dict | None) -> dict:
     themes = read_themes()
     base = [c for c in ctxs]
-    fix_map, listing, fix_miss = safe(lambda: resolve_fix(read_fix(), base, d.get("mode")), ({}, {}, []), "소분류 보정") or ({}, {}, [])
+    fx = read_fix()
+    if any(t.get("raw") for t in themes):       # 테마 파일의 종목명도 전 종목 목록으로 변환하도록 보정 목록에 빈 묶음으로 넘김
+        fx = fx + [{"ind": None, "items": []}]
+    fix_map, listing, fix_miss, by_name, norm = safe(lambda: resolve_fix(fx, base, d.get("mode")),
+                                                     ({}, {}, [], {}, str), "소분류 보정") or ({}, {}, [], {}, str)
+    fix_map = {k: v for k, v in fix_map.items() if v}
+    for t in themes:                             # 테마의 종목명 → 코드
+        for nm in t.pop("raw", []):
+            code = by_name.get(norm(nm))
+            if code:
+                t["codes"].append(code)
+                t["names"][code] = nm
+            else:
+                fix_miss.append(f"테마 {t['name']}: {nm}")
+        t["codes"] = list(dict.fromkeys(t["codes"]))
     extras = safe(lambda: fetch_extras(themes, {(c["market"], c["code"]) for c in base}, d.get("mode"), fix_map, listing), [],
                   "섹터 추가종목") or []
     allc = base + extras
@@ -474,6 +510,20 @@ def build(ctxs: list[dict], d: dict, kr_ind: dict | None) -> dict:
                 order = sorted(xs, key=lambda x: x[1])
                 for i, (nm, _) in enumerate(order):
                     ranks[nm][m] = round(i / (len(order) - 1), 3)
+            pos = {g["name"]: {} for g in gl}           # 달마다 실제 순위 (1 = 1위)
+            for m in months:
+                xs = sorted([(g["monthly"][m], g["name"]) for g in gl if m in g["monthly"]], reverse=True)
+                for i, (_, nm) in enumerate(xs):
+                    pos[nm][m] = i + 1
+            for g in gl:
+                g["pos"] = pos[g["name"]]
+                st5 = 0
+                for m in reversed(months):           # 이번 달(진행 중) 포함, 최근부터 연속 5위 안
+                    if g["pos"].get(m, 99) <= 5:
+                        st5 += 1
+                    else:
+                        break
+                g["top5"] = st5
             for g in gl:
                 g["rank"] = ranks[g["name"]]
                 g.update(_labels(g["monthly"], months, cur, ranks[g["name"]], bench))
@@ -510,7 +560,7 @@ def label_alerts(out: dict, mode: str | None) -> list[dict]:
     """소분류·테마의 상태가 '신규 부상' / '반짝 후 이탈'로 바뀌면 알림 (평일 08시 알림·메일과 같은 경로)."""
     prev = read_json(LABEL_STATE, {}) or {}
     today = now_kst().strftime("%Y-%m-%d")
-    cur, lines = {}, {lb: [] for lb in ALERT_ON}
+    cur, lines = {}, {lb: [] for lb in ALERT_ON + ("3개월 연속 5위 안",)}
     for mk, M in out["markets"].items():
         for lv in M["levels"]:
             if lv["key"] == "big":
@@ -527,6 +577,15 @@ def label_alerts(out: dict, mode: str | None) -> list[dict]:
                         tag = ("KR" if mk == "KR" else "US") + (" 테마" if lv["key"] == "theme" else "")
                         lines[lb].append(f"[{tag}] {g['name']} · 20일 {_pp(g.get('r20'))} · 연초 {_pp(g.get('ytd'))} · "
                                          f"상위권 {g.get('topq12')}/{g.get('n12')}개월 (이전 상태: {old.get('label') or '없음'})")
+                t5, t5_old = g.get("top5", 0), old.get("top5", 0)
+                rec["top5"] = t5
+                if t5 >= 3 and t5_old < 3 and k in (prev.get("labels") or {}):
+                    last = rec["alerted"].get("top5")
+                    if not last or (pd.Timestamp(today) - pd.Timestamp(last)).days >= ALERT_QUIET_DAYS:
+                        rec["alerted"]["top5"] = today
+                        tag = ("KR" if mk == "KR" else "US") + (" 테마" if lv["key"] == "theme" else "")
+                        ps = " → ".join(f"{int(m[5:])}월 {p}위" for m, p in sorted(g.get("pos", {}).items())[-t5:])
+                        lines["3개월 연속 5위 안"].append(f"[{tag}] {g['name']} · {ps} · 20일 {_pp(g.get('r20'))}")
                 cur[k] = rec
     write_json(LABEL_STATE, {"date": today, "labels": cur})
     if mode != "LIVE":
@@ -548,8 +607,8 @@ LEAD = ("주도 지속", "신규 부상")
 
 def _cands(mk: str, levels: list[dict], rows: dict) -> list[dict]:
     """주도주 후보: '주도 지속'·'신규 부상' 소분류·테마 안에서
-    ① 52주 고점 5% 이내 ② 거래대금 5일/20일 +50% 이상 ③ 정배열 또는 전환 직전(최근 10일 골든크로스 + 20일선 위).
-    셋 다 = 후보, ③ 포함 둘 = 근접."""
+    ① 52주 고점 5% 이내 ② 거래대금 5일/20일 +50% 이상 ③ 정배열 또는 전환 직전(최근 10일 골든크로스 + 20일선 위)
+    ④ (국내만) 외국인+기관 5일 순매수. 전부 = 후보, ③ 포함 하나 빠짐 = 근접."""
     seen, out = {}, []
     for lv in levels:
         if lv["key"] == "big":
@@ -564,14 +623,18 @@ def _cands(mk: str, levels: list[dict], rows: dict) -> list[dict]:
                 hi = r.get("off_hi") is not None and r["off_hi"] >= -0.05
                 tv = r.get("tv_chg") is not None and r["tv_chg"] >= 0.5
                 al = r.get("ma") == "정배열" or bool(r.get("pre"))
-                n = hi + tv + al
-                if not al or n < 2:
+                fl = None
+                if mk == "KR":                       # ④ 외국인+기관 5일 순매수 (국내만)
+                    fl = r.get("f5") is not None and (r.get("f5") or 0) + (r.get("i5") or 0) > 0
+                n = hi + tv + al + bool(fl)
+                need = 4 if mk == "KR" else 3
+                if not al or n < need - 1:
                     continue
                 if code in seen:
                     seen[code]["groups"].append(g["name"])
                     continue
                 x = {"code": code, "group": g["name"], "groups": [g["name"]], "level": lv["key"], "label": g["label"],
-                     "hi": hi, "tv": tv, "al": al, "n": n, "align": "정배열" if r.get("ma") == "정배열" else "전환 직전",
+                     "hi": hi, "tv": tv, "al": al, "fl": fl, "n": n, "full": n == need, "align": "정배열" if r.get("ma") == "정배열" else "전환 직전",
                      "gc520": r.get("gc520"), "gc2060": r.get("gc2060")}
                 seen[code] = x
                 out.append(x)
