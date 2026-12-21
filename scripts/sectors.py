@@ -169,6 +169,52 @@ def fetch_extras(themes: list[dict], have: set, mode: str, fix_codes: dict | Non
     return out
 
 
+ALL_KR = os.environ.get("QD_SECTOR_ALL_KR", "1") == "1"     # 섹터 탭에 코스피·코스닥 전 종목 (전략 탭은 유니버스 그대로)
+MARKET_MIN_MCAP = float(os.environ.get("QD_SECTOR_MIN_MCAP", 0))   # 필요하면 시총 하한(원)으로 줄일 수 있게
+
+
+def fetch_market(listing: dict, have: set, mode: str | None) -> list[dict]:
+    """코스피·코스닥 보통주 전부 (유니버스·추가종목 제외분) → 섹터 탭 전용 최소 컨텍스트.
+    일봉은 매번 새로 받고(저장 안 함), 수급은 KRX 일괄 자료가 있으면 그것, 없으면 네이버 모바일 최근 60일(저장 안 함 —
+    업종별 월 합계만 sector_monthly.json 에 쌓임). 재무는 DART 캐시를 실행마다 일부씩 채움(fin_kr.json)."""
+    if not ALL_KR or mode != "LIVE" or not listing:
+        return []
+    import data_fin
+    import data_kr
+    from concurrent.futures import ThreadPoolExecutor
+    codes = [c for c, v in listing.items() if ("KR", c) not in have and data_kr._is_common_stock(v.get("name") or "", c)
+             and (v.get("mcap") or 0) >= MARKET_MIN_MCAP]
+
+    def px(c):
+        df = safe(lambda: data_kr._naver_ohlcv(c), None, f"전 종목 일봉 {c}")
+        return c, (df if df is not None and len(df) >= 30 else None)
+    with ThreadPoolExecutor(8) as ex:
+        got = dict(ex.map(px, codes))
+    codes = [c for c in codes if got.get(c) is not None]
+
+    def fl(c):
+        rows = safe(lambda: data_kr._krx_rows(c), [], "") or []
+        if not rows:
+            rows = safe(lambda: data_kr._flows_mobile(c, 60), [], "") or []
+        if not rows:
+            return c, None
+        df = pd.DataFrame(rows).drop_duplicates("date").set_index("date").sort_index()
+        return c, df
+    with ThreadPoolExecutor(4) as ex:
+        flows = dict(ex.map(fl, codes))
+    fin = safe(lambda: data_fin.collect("KR", codes), {}, "전 종목 재무") or {}
+    out = []
+    for c in codes:
+        li = listing[c]
+        per, roe = li.get("per"), li.get("roe")
+        out.append({"code": c, "name": li.get("name") or c, "market": "KR", "exchange": li.get("market", ""), "df": got[c],
+                    "flows": flows.get(c), "extra": "market", "_periods": fin.get(c) or [],
+                    "fund": {"mcap": li.get("mcap"), "per": per if per and per > 0 else None,
+                             "pbr": per * roe / 100 if per and roe and per > 0 else None}})
+    log.info("섹터 탭 전 종목: 일봉 %d / 대상 %d · 수급 %d · 재무 %d", len(out), len(listing), sum(1 for v in flows.values() if v is not None), len(fin))
+    return out
+
+
 def _stock_row(c: dict, d: dict) -> dict:
     df = c["df"]
     cl = df["close"].astype(float)
@@ -371,7 +417,7 @@ def build(ctxs: list[dict], d: dict, kr_ind: dict | None) -> dict:
     themes = read_themes()
     base = [c for c in ctxs]
     fx = read_fix()
-    if any(t.get("raw") for t in themes):       # 테마 파일의 종목명도 전 종목 목록으로 변환하도록 보정 목록에 빈 묶음으로 넘김
+    if ALL_KR or any(t.get("raw") for t in themes):       # 테마 파일의 종목명도 전 종목 목록으로 변환하도록 보정 목록에 빈 묶음으로 넘김
         fx = fx + [{"ind": None, "items": []}]
     fix_map, listing, fix_miss, by_name, norm = safe(lambda: resolve_fix(fx, base, d.get("mode")),
                                                      ({}, {}, [], {}, str), "소분류 보정") or ({}, {}, [], {}, str)
@@ -387,7 +433,23 @@ def build(ctxs: list[dict], d: dict, kr_ind: dict | None) -> dict:
         t["codes"] = list(dict.fromkeys(t["codes"]))
     extras = safe(lambda: fetch_extras(themes, {(c["market"], c["code"]) for c in base}, d.get("mode"), fix_map, listing), [],
                   "섹터 추가종목") or []
-    allc = base + extras
+    have = {(c["market"], c["code"]) for c in base + extras}
+    market = safe(lambda: fetch_market(listing, have, d.get("mode")), [], "섹터 탭 전 종목") or []
+    allc = base + extras + market
+    # 유니버스 밖 국내 종목의 소분류(네이버)·대분류(DART 표준산업분류)
+    kr_out = [c["code"] for c in extras + market if c["market"] == "KR"]
+    if kr_out and d.get("mode") == "LIVE":
+        import data_kr
+        k2 = safe(lambda: data_kr.industry_map([c["code"] for c in base if c["market"] == "KR"] + kr_out), None, "전 종목 소분류")
+        if k2 and k2.get("map"):
+            kr_ind = k2
+        if os.environ.get("DART_API_KEY"):
+            import data_dart
+            cmap = safe(data_dart.corp_map, {}, "DART 고유번호") or {}
+            ind_ = safe(lambda: data_dart.induty_map(kr_out, cmap), {}, "전 종목 업종코드") or {}
+            for c in extras + market:
+                if c["market"] == "KR" and not c.get("sector") and ind_.get(c["code"]):
+                    c["sector"] = data_dart.ksic_sector(ind_[c["code"]])
     rows = {}
     for c in allc:
         r = safe(lambda c=c: _stock_row(c, d), None, f"섹터 종목 {c['code']}")
@@ -431,6 +493,9 @@ def build(ctxs: list[dict], d: dict, kr_ind: dict | None) -> dict:
         me = _month_ends(cs)
         mcap = {c["code"]: rows[(mk, c["code"])]["mcap"] for c in cs}
         uni = [c["code"] for c in cs if not c.get("extra")]
+        if mk == "KR" and any(c.get("extra") == "market" for c in cs):     # 업종·시장 기준 = 국내 전 종목 (우선주·스팩 등 제외)
+            import data_kr
+            uni = [c["code"] for c in cs if data_kr._is_common_stock(c.get("name") or "", c["code"])]
         bench = _group_monthly(me, uni, mcap, False)
         mflow = _month_flows(cs) if mk == "KR" else {}
         sb = saved.setdefault(mk, {})
@@ -448,7 +513,7 @@ def build(ctxs: list[dict], d: dict, kr_ind: dict | None) -> dict:
                 groups = {t["name"]: [c for c in t["codes"] if (mk, c) in rows] for t in themes}
             else:
                 groups = {}
-                fixed_extra = [c["code"] for c in cs if c.get("extra") and c["code"] in fix_map] if key == "ind" else []
+                fixed_extra = [c["code"] for c in cs if c.get("extra") and c["code"] in fix_map and c["code"] not in uni] if key == "ind" else []
                 for c in uni + fixed_extra:
                     g = rows[(mk, c)].get(key)
                     if g:
@@ -548,7 +613,7 @@ def build(ctxs: list[dict], d: dict, kr_ind: dict | None) -> dict:
     write_json(STATE, saved)
     out["_alerts"] = label_alerts(out, d.get("mode"))
     out["stocks"] = {f"{mk}:{c}": r for (mk, c), r in rows.items()}
-    out["_extras"] = extras          # build.py 가 차트 JSON 을 쓰고 뺌 (sectors.json 에는 안 들어감)
+    out["_extras"] = extras + market          # build.py 가 차트 JSON 을 쓰고 뺌 (sectors.json 에는 안 들어감)
     log.info("섹터 탭: %s", {mk: [(lv["key"], len(lv["groups"])) for lv in v["levels"]] for mk, v in out["markets"].items()})
     return out
 

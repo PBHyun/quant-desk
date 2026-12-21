@@ -1005,9 +1005,13 @@ def build():
         for h in g.get("holdings", []):
             if h.get("ticker"):
                 need.add(("US", h["ticker"]))
+    os.makedirs(os.path.join(C.DATA_DIR, "committee"), exist_ok=True)
     for c in sect_extra:
         by_key.setdefault((c["market"], c["code"]), c)
         need.add((c["market"], c["code"]))
+        fp = os.path.join(C.DATA_DIR, "committee", f"{c['market']}_{c['code']}.json")
+        if not os.path.exists(fp) and c.get("_periods"):      # 섹터 탭 종목 상세의 매출 추이용 (AI 위원회 판단은 없음)
+            write_json(fp, {"periods": c["_periods"][:5], "quarters": []})
     n = 0
     for key in need:
         c = by_key.get(key)
