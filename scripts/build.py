@@ -797,7 +797,7 @@ def build():
     sg_state = os.path.join(C.STATE_DIR, "sigtest_result.json")
     _sg_prev = read_json(sg_state, {}) or {}
     weekly_due = os.environ.get("QD_BACKTEST") == "1" or (
-        d["mode"] == "LIVE" and (_sg_prev.get("week") != wk or _sg_prev.get("version", 1) < 3
+        d["mode"] == "LIVE" and (_sg_prev.get("week") != wk or _sg_prev.get("version", 1) < 4
                                  or "rebal_days" not in ((read_json(bt_state, {}) or {}).get("rules") or {})))   # 검증·운용 규칙이 바뀌면 바로 재실행
     elapsed = (now_kst() - t0).total_seconds() / 60
     mark("전략·위원회·모의매매")

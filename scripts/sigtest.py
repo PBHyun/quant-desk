@@ -23,7 +23,7 @@ CUTS = [55, 60, 65, 70, 75, 80, 85, 90]
 SELL_MAX = {"trend": 30, "flow": 25}
 MIN_N = {"is": 40, "oos": 20}
 WARMUP = 130
-VERSION = 3   # v3: 기본 청산을 이평선 추적 익절(config.TREND_EXIT)로
+VERSION = 4   # v4: 진입 방식 비교 추가 · v3: v3: 기본 청산을 이평선 추적 익절(config.TREND_EXIT)로
 VARIANTS = {   # 이름: (청산 방식, 넓은 손절, 시장 필터, 점수 상한)
     "base": ("fixed", False, False, None),
     "ma": ("ma", False, False, None),
@@ -274,6 +274,119 @@ def run(kr_px: dict, us_px: dict, kr_flows: dict, bench: dict | None = None, pit
                              (pit or {}).get("mem") if mk == "KR" else None)
             if r:
                 out["results"][f"{strat}_{mk}"] = r
+    out["entry_compare"] = {}
+    for mk, px in (("KR", kr_px), ("US", us_px)):
+        dfs = {c: enrich(d) for c, d in px.items() if d is not None and len(d) > WARMUP + 60}
+        if len(dfs) >= 20:
+            try:
+                r = compare_entries(mk, dfs, (bench or {}).get(mk), (pit or {}).get("mem") if mk == "KR" else None)
+                if r:
+                    out["entry_compare"][mk] = r
+            except Exception as e:  # noqa: BLE001
+                log.warning("진입 비교 %s 실패: %s", mk, e)
     out["cuts"] = {k: v.get("live_cut") for k, v in out["results"].items() if v.get("live_cut")}
     out["variants"] = {k: v.get("rec_variant") for k, v in out["results"].items() if v.get("rec_variant")}
     return out
+
+
+# ---------- 진입 방식 비교 (2026-12-21, 사용자 요청) ----------
+# 질문: '정배열 완성' 진입이 늦어서 성과가 없는가? 같은 청산(config.TREND_EXIT)·같은 비용·같은 유동성 조건에서 진입만 바꿔 비교.
+#   current  : 현재 추세추종 신호(정배열 완성 직후·점수 기준점 이상)
+#   no_ext   : current 중 20일선 이격 ≤ 10% 만 (과열 진입 제외)
+#   early_gc : 20일선이 60일선을 상향 돌파한 날 + 60일선 상승(5일 전보다 높음) + 종가 > 20일선
+#   breakout : 종가가 직전 60일 최고가 돌파 + 거래량 ≥ 50일 평균 1.5배 + 종가 > 50일선 + 직전 60일 박스 폭 ≤ 35%
+#   rescore  : 점수 재구성 — 앞 60%에서 IC 부호를 정해 (상대강도·거래량 가점, 이격·RSI 감점) 표준화 합,
+#              기준선은 앞 60% 상위 30% 값으로 고정 → 뒤 40%에서 확인 (결과 보고 다시 고치지 않음)
+ENTRY_NAME = {"current": "현재(정배열 완성)", "no_ext": "현재 + 과열 제외(20일선 이격 ≤10%)", "early_gc": "골든크로스 초입(20>60 상향돌파)",
+              "breakout": "거래량 동반 60일 박스 돌파", "rescore": "점수 재구성(상대강도·거래량↑ 이격·RSI↓)"}
+
+
+def _stop_for(df: pd.DataFrame, d, entry: float) -> float:
+    """진입 방식과 무관하게 같은 손절 규칙: 10일 저점과 20일선−0.5ATR 중 낮은 값, 위험 4~15%로 제한."""
+    row = df.loc[d]
+    lo10 = float(df["low"].loc[:d].tail(10).min())
+    s = min(lo10, float(row["ma20"]) - 0.5 * float(row["atr"]))
+    rp = float(np.clip((entry - s) / entry, 0.04, 0.15))
+    return entry * (1 - rp)
+
+
+def _alt_candidates(kind: str, market: str, dfs: dict) -> list[dict]:
+    out = []
+    for code, df in dfs.items():
+        if len(df) < WARMUP + 30:
+            continue
+        c, v = df["close"], df["volume"]
+        tv20 = (c * v).rolling(20).mean()
+        liquid = tv20 >= C.MIN_TRADING_VALUE[market]
+        if kind == "early_gc":
+            m = (df["ma20"] > df["ma60"]) & (df["ma20"].shift(1) <= df["ma60"].shift(1)) & (df["ma60"] > df["ma60"].shift(5)) & (c > df["ma20"])
+        elif kind == "breakout":
+            hi60 = df["high"].shift(1).rolling(60).max()
+            lo60 = df["low"].shift(1).rolling(60).min()
+            m = (c > hi60) & (v >= 1.5 * df["vol50"]) & (c > df["ma50"]) & ((hi60 - lo60) / hi60 <= 0.35)
+        else:
+            return []
+        m = (m & liquid).iloc[WARMUP:]
+        for d in m[m].index:
+            e = float(c.loc[d])
+            out.append({"code": code, "date": d, "buy": 100.0, "entry": e, "stop": _stop_for(df, d, e), "target": e * 1.5,
+                        "entry_type": "현재가"})
+    return out
+
+
+def _z(x: np.ndarray) -> np.ndarray:
+    s = np.nanstd(x)
+    return (x - np.nanmean(x)) / s if s else x * 0
+
+
+def compare_entries(market: str, dfs: dict, bench: pd.Series | None, mem: dict | None = None) -> dict | None:
+    closes = pd.DataFrame({c: d["close"] for c, d in dfs.items()})
+    rs = _rs_series(closes)
+    cur = _candidates("trend", market, dfs, None, rs, mem)
+    if len(cur) < 50:
+        return None
+    dates = sorted(x["date"] for x in cur)
+    split = dates[int(len(dates) * 0.6)]
+    cut = 70
+    sets = {"current": [x for x in cur if x["buy"] >= cut]}
+    def gap20(x):
+        df = dfs[x["code"]]
+        return float(df.at[x["date"], "close"] / df.at[x["date"], "ma20"] - 1)
+    sets["no_ext"] = [x for x in sets["current"] if gap20(x) <= 0.10]
+    for k in ("early_gc", "breakout"):
+        cs = _alt_candidates(k, market, dfs)
+        if mem:
+            import pit_universe as PIT
+            cs = [x for x in cs if PIT.member_on(mem, x["code"], x["date"]) is not False]
+        sets[k] = cs
+    # 점수 재구성: 현재 후보 전체(기준점 무관)에 대해 parts 로 새 점수
+    keys = [("상대강도", +1), ("거래량", +1), ("이격", -1), ("RSI", -1)]
+    have = [k for k, _ in keys if cur and k in (cur[0].get("parts") or {})]
+    if have:
+        is_tr = _evaluate("trend", market, [x for x in cur if x["date"] < split], dfs)
+        sign = {}
+        from strategies.committee import spearman
+        for k, default in keys:
+            if k not in have:
+                continue
+            sub = [t for t in is_tr if t["r"] == t["r"]]
+            ic = spearman(np.array([t["parts"].get(k, 0) for t in sub], float), np.array([t["r"] for t in sub], float)) if len(sub) > 50 else None
+            sign[k] = (1 if ic > 0 else -1) if ic is not None else default
+        mu = {k: np.nanmean([x["parts"].get(k, np.nan) for x in cur if x["date"] < split]) for k in sign}
+        sd = {k: (np.nanstd([x["parts"].get(k, np.nan) for x in cur if x["date"] < split]) or 1) for k in sign}
+        for x in cur:
+            x["_s2"] = sum(sign[k] * ((x["parts"].get(k, mu[k]) - mu[k]) / sd[k]) for k in sign)
+        th = float(np.percentile([x["_s2"] for x in cur if x["date"] < split], 70))
+        sets["rescore"] = [x for x in cur if x["_s2"] >= th]
+        rescore_rule = {"signs": sign, "threshold_is_p70": round(th, 3)}
+    else:
+        rescore_rule = None
+    rows = []
+    for name, cs in sets.items():
+        tv = _variant_trades(cs, dfs, market, -1e9, (C.TREND_EXIT, False, False, None), bench, None) if cs else []
+        rows.append({"name": name, "label": ENTRY_NAME[name], "n_signals": len(cs), "all": _stats(tv),
+                     "is": _stats([t for t in tv if t["date"] < split]), "oos": _stats([t for t in tv if t["date"] >= split])})
+    log.info("진입 비교 %s: %s", market, {r["name"]: (r["oos"].get("n"), round(r["oos"].get("avg_excess") or 0, 4)) for r in rows})
+    return {"market": market, "split": split.strftime("%Y-%m-%d"), "exit": C.TREND_EXIT, "cut": cut, "rows": rows,
+            "rescore_rule": rescore_rule, "pit": bool(mem),
+            "note": "같은 청산·비용·유동성. 재구성 점수의 부호·기준선은 앞 60%에서만 정함. 뒤 40% 결과를 보고 다시 고치지 않음."}
