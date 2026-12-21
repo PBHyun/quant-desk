@@ -65,7 +65,7 @@ def run(rows: list[dict], fin: dict) -> int:
                 try:
                     resp = s.post("https://api.anthropic.com/v1/messages", timeout=60, headers={
                         "x-api-key": key, "anthropic-version": "2023-06-01", "content-type": "application/json"},
-                        json={"model": MODEL, "max_tokens": 400, "system": PERSONA[a] + RULES,
+                        json={"model": MODEL, "max_tokens": 600, "thinking": {"type": "disabled"}, "system": PERSONA[a] + RULES,
                               "messages": [{"role": "user", "content": snap}]}).json()
                     if resp.get("type") == "error" or "error" in resp:
                         err = resp.get("error") or {}

@@ -224,7 +224,7 @@ def _tone(out: list[dict]) -> str | None:
         try:
             r = session().post("https://api.anthropic.com/v1/messages", timeout=90, headers={
                 "x-api-key": key, "anthropic-version": "2023-06-01", "content-type": "application/json"},
-                json={"model": model, "max_tokens": 4000, "messages": [{"role": "user", "content": prompt}]}).json()
+                json={"model": model, "max_tokens": 4000, "thinking": {"type": "disabled"}, "messages": [{"role": "user", "content": prompt}]}).json()
             if "error" in r:
                 err = r.get("error") or {}
                 raise RuntimeError(f"API 오류 {err.get('type')}: {str(err.get('message'))[:200]}")
