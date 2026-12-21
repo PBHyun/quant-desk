@@ -1049,6 +1049,12 @@ def build():
             prev_new = (read_json(ap, {}) or {}).get("new", 0)
             write_json(ap, {"recent": recent, "new": prev_new + len(s_alerts)})
 
+    # ---------- PB 투자 터미널용 요약 (state/ 에 저장 → 저장소에서 바로 읽힘) ----------
+    import pb_export
+    pbx = safe(lambda: pb_export.build(now_kst().strftime("%Y-%m-%d %H:%M"), out, com_rows, sect), None, "PB 내보내기")
+    if pbx:
+        write_json(os.path.join(C.STATE_DIR, "pb_export.json"), pbx)
+
     # ---------- 차트 데이터 ----------
     need = {(c["market"], c["code"]) for c in ctxs}  # AI 위원회가 전 종목을 다루므로 전체 차트 생성
     for k in out:
