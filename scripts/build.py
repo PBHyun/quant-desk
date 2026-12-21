@@ -843,7 +843,25 @@ def build():
             bench = {"KR": kospi, "US": None}
         # 신호 검증
         kr_flows = {c["code"]: c["flows"] for c in ctxs if c["market"] == "KR" and c["flows"] is not None}
-        sg = safe(lambda: sigtest.run(long_kr, long_us, kr_flows, bench), None, "신호 검증")
+        # 시점별 지수 구성종목 (생존자 편향 제거): 기록이 시작월부터 빠짐없이 있을 때만 적용
+        pit = None
+        if d["mode"] == "LIVE":
+            import pit_universe as PIT
+            pst = safe(PIT.collect, {}, "시점별 구성종목") or {}
+            info = {"coverage": PIT.coverage(pst), "complete": PIT.complete(pst)}
+            if info["complete"]:
+                extra = sorted(PIT.all_codes(pst) - set(long_kr))
+                with ThreadPoolExecutor(6) as ex:
+                    got = dict(zip(extra, ex.map(lambda c: safe(lambda: data_kr.long_ohlcv(c), None, f"편출종목 일봉 {c}")
+                                                 or PIT.ohlcv_krx(c), extra)))
+                got = {c: v for c, v in got.items() if v is not None and len(v) > 60}
+                info.update(removed_codes=len(extra), removed_with_price=len(got))
+                long_kr = {**long_kr, **got}
+                pit = {"mem": PIT.membership(pst), "info": info}
+            else:
+                pit = {"mem": None, "info": info}
+            log.info("시점별 구성종목: %s", info)
+        sg = safe(lambda: sigtest.run(long_kr, long_us, kr_flows, bench, pit), None, "신호 검증")
         if sg:
             sg["week"] = wk
             write_json(sg_state, sg)

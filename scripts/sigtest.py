@@ -45,8 +45,11 @@ def _rs_series(closes: pd.DataFrame) -> pd.DataFrame:
     return (closes / closes.shift(63) - 1).rank(axis=1, pct=True) * 100
 
 
-def _candidates(strategy: str, market: str, dfs: dict, flows: dict | None, rs: pd.DataFrame) -> list[dict]:
+def _candidates(strategy: str, market: str, dfs: dict, flows: dict | None, rs: pd.DataFrame, mem: dict | None = None) -> list[dict]:
+    """mem(시점별 지수 구성종목)이 있으면 그날 지수에 없던 종목의 신호는 버린다(생존자 편향 제거)."""
     out = []
+    if mem:
+        import pit_universe as PIT
     for code, df in dfs.items():
         if len(df) < WARMUP + 30:
             continue
@@ -66,6 +69,8 @@ def _candidates(strategy: str, market: str, dfs: dict, flows: dict | None, rs: p
         cand = fr[mask]
         parts = B.loc[cand.index]
         for (d, r), (_, pr) in zip(cand.iterrows(), parts.iterrows()):
+            if mem and PIT.member_on(mem, code, d) is False:
+                continue
             out.append({"code": code, "date": d, "buy": float(r["buy"]), "entry": float(r["entry"]), "stop": float(r["stop"]),
                         "target": float(r["target"]), "entry_type": r["entry_type"], "parts": pr.to_dict(),
                         "atr": float(df.at[d, "atr"]) if "atr" in df else None})
@@ -162,11 +167,12 @@ def _variant_trades(cands, dfs, market, cut, spec, bench, above200):
     return out
 
 
-def run_strategy(strategy: str, market: str, dfs: dict, flows: dict | None = None, bench: pd.Series | None = None) -> dict | None:
+def run_strategy(strategy: str, market: str, dfs: dict, flows: dict | None = None, bench: pd.Series | None = None,
+                 mem: dict | None = None) -> dict | None:
     t0 = time.time()
     closes = pd.DataFrame({c: d["close"] for c, d in dfs.items()})
     rs = _rs_series(closes)
-    cands = _candidates(strategy, market, dfs, flows, rs)
+    cands = _candidates(strategy, market, dfs, flows, rs, mem)
     if not cands:
         return None
     trades = _evaluate(strategy, market, cands, dfs)
@@ -251,17 +257,21 @@ def run_strategy(strategy: str, market: str, dfs: dict, flows: dict | None = Non
             "sweep": sweep, "buckets": buckets, "years": years, "parts": parts_rep, "default_cut": default,
             "best_cut": best["cut"] if best else None, "apply": apply, "live_cut": best["cut"] if apply else default,
             "cost": COST[market], "variants": variants, "rec_variant": rec, "rec_spec": list(VARIANTS[rec]),
-            "bench": bench is not None}
+            "bench": bench is not None, "pit": bool(mem)}
 
 
-def run(kr_px: dict, us_px: dict, kr_flows: dict, bench: dict | None = None) -> dict:
-    out = {"generated": now_kst().strftime("%Y-%m-%d %H:%M"), "results": {}, "version": VERSION}
+def run(kr_px: dict, us_px: dict, kr_flows: dict, bench: dict | None = None, pit: dict | None = None) -> dict:
+    """pit = {"mem": 구성종목 기록, "info": 수집 범위·가격 확보율} — 국내만. 기록이 완전할 때만 생존자 편향 제거판으로 계산."""
+    out = {"generated": now_kst().strftime("%Y-%m-%d %H:%M"), "results": {}, "version": VERSION,
+           "survivorship": {"KR": "제거(시점별 구성종목)" if pit and pit.get("mem") else "있음(현재 구성종목 기준)",
+                            "US": "있음(현재 구성종목 기준)"}, "pit_info": (pit or {}).get("info")}
     for mk, px in (("KR", kr_px), ("US", us_px)):
         dfs = {c: enrich(d) for c, d in px.items() if d is not None and len(d) > WARMUP + 60}
         if len(dfs) < 20:
             continue
         for strat in ("trend",):   # 수급은 '현황'으로 바뀌어 매수 신호 검증 대상이 아님
-            r = run_strategy(strat, mk, dfs, kr_flows if mk == "KR" else None, (bench or {}).get(mk))
+            r = run_strategy(strat, mk, dfs, kr_flows if mk == "KR" else None, (bench or {}).get(mk),
+                             (pit or {}).get("mem") if mk == "KR" else None)
             if r:
                 out["results"][f"{strat}_{mk}"] = r
     out["cuts"] = {k: v.get("live_cut") for k, v in out["results"].items() if v.get("live_cut")}
