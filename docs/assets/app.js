@@ -190,12 +190,12 @@ function viewMacro() {
   }
   const F = flowsHtml();
   $('#app').innerHTML = `<h2>시황</h2>
-    ${toc([['regime', '레짐'], ['flows', '자금 흐름'], notable.length ? ['notable', '눈에 띄는 변동'] : null, ['mkt', '시장 지표'], ['econ', '경제지표'], ['sector', '섹터'], ['sent', '시장 심리'], ['cal', '일정']])}
+    ${toc([['regime', '레짐'], ['flows', '자금 흐름'], notable.length ? ['notable', '눈에 띄는 변동'] : null, ['mkt', '시장 지표'], ['econ', '경제지표'], ['sent', '시장 심리'], ['cal', '일정']])}
     ${sec('regime', '매크로 레짐', '0 방어 ↔ 100 공격 · 권장 주식 비중', regime)}
     ${sec('flows', '자금 흐름', '돈이 어디서 빠져 어디로 갔나', F.h)}
     ${notable.length ? sec('notable', '눈에 띄는 변동', '하루 변동폭이 최근 1년 상위 5%', `<div class="grid gcards">${notable.map(mcard).join('')}</div>`) : ''}
     ${sec('mkt', '시장 지표', '지수·금리·환율·원자재·신용 · 카드를 누르면 차트', mk)}
-    <div id="mmwrap"><div class="empty">경제지표·섹터·일정 불러오는 중…</div></div>`;
+    <div id="mmwrap"><div class="empty">경제지표·일정 불러오는 중…</div></div>`;
   F.after();
   renderMM();
 }
@@ -222,7 +222,7 @@ function macroChart(key) {
 
 /* ---------------- 전략 탭 ---------------- */
 const STRAT = {
-  trend: {title: '추세추종 · 이평선 정배열 진입', desc: '5>10>20>60>120일선 정배열이 막 완성됐거나(진입 D+N) 임박한 종목. 10일선 근처면 현재가, 멀면 10일선 눌림 대기. 손절 = 20일선−0.5ATR 또는 10일 저점, 목표 = 52주 고점 또는 2.5R.',
+  trend: {title: '추세추종 · 이평선 정배열 진입', desc: '5>10>20>60>120일선 정배열이 막 완성됐거나(진입 D+N) 임박한 종목. 10일선 근처면 현재가, 멀면 10일선 눌림 대기. 손절 = 20일선−0.5ATR 또는 10일 저점. 청산(12/21 변경) = 고정 목표 없이 종가 20일선 이탈 시 30% 매도, 50일선 이탈 시 나머지 전량 매도 · 표의 목표가는 참고용(52주 고점 또는 2.5R).',
     ind: r => `정배열 <b>${r.aligned_pairs}/4</b>${r.aligned_days ? ` <span class="dim">D+${r.aligned_days}</span>` : ''}<br>20일 이격 <span class="${cls(r.gap20)}">${pct(r.gap20)}</span> · RSI <b>${isNum(r.rsi) ? r.rsi.toFixed(0) : '-'}</b>`,
     head: '추세 지표'},
   value: {title: '가치투자 · 저평가 + 질 + 기술적 확인', desc: '업종 대비 저PER·저PBR + 고ROE 백분위와 적정가(정당 PBR = ROE ÷ 자기자본비용 × BPS) 대비 상승여력. 120일선 하락추세는 가치함정 감점. 목표 = 적정가(최대 +60%).',
@@ -448,7 +448,7 @@ async function detail(k, mk, code, planOverride) {
       <div><small>손절가</small><b class="down">${price(r.stop, mk)}</b> <span class="small dim">${pct(-r.risk_pct)}</span></div>
       <div><small>목표가</small><b class="up">${price(r.target, mk)}</b> <span class="small dim">${pct(r.reward_pct)}</span></div>
       <div><small>손익비</small><b>${f2(r.rr, 2)}</b></div><div><small>보유기간</small><b style="font-size:14px">${esc(r.horizon || '-')}</b></div></div>
-      ${r.exit_rule ? `<div class="note small" style="margin:6px 0"><b>청산 규칙 (검증 통과안 적용)</b> ${esc(r.exit_rule)}</div>` : ''}` : ''}
+      ${r.exit_rule ? `<div class="note small" style="margin:6px 0"><b>청산 규칙</b> ${esc(r.exit_rule)}</div>` : ''}` : ''}
     <div class="legend"><span><i style="background:#f5b021"></i>MA5</span><span><i style="background:#ff7ab6"></i>MA10</span><span><i style="background:#20d3c2"></i>MA20</span><span><i style="background:#7c9cff"></i>MA60</span><span><i style="background:#a78bfa"></i>MA120</span><span><i style="background:#8b94a7"></i>매물대(POC)</span></div>
     <div id="dc" class="chart"></div>
     <div class="grid g2" style="margin-top:12px">
@@ -703,16 +703,17 @@ function renderSector() {
           ${x.spike ? '<span class="tag" style="color:var(--warn);border-color:var(--warn)">기사 급증</span>' : ''}${g ? lblTag(g.label) : ''}
           <span class="small">오늘 기사 <b>${x.n}</b>건${isNum(x.avg7) ? ` <span class="dim">(7일 평균 ${x.avg7})</span>` : ''}</span>
           <span style="display:inline-flex;gap:1px;align-items:end;height:16px" title="최근 14일 기사 수">${(x.trend || []).map(v => `<i style="display:inline-block;width:4px;height:${Math.max(2, v / mx * 16)}px;background:var(--accent);opacity:.7"></i>`).join('')}</span>
+          ${x.tone ? `<span class="small">AI 판단 <b style="color:var(--up)">호재 ${x.tone.pos}</b> · <b style="color:var(--down)">악재 ${x.tone.neg}</b></span>` : ''}
           ${g ? `<span class="small">테마 1일 ${pc1(g.r1)} · 5일 ${pc1(g.r5)} · 20일 ${pc1(g.r20)}</span>` : ''}</div>
         ${x.stocks.length ? `<div style="margin:4px 0">${x.stocks.map(st => `<span class="tag" style="cursor:pointer" onclick="stockView('KR','${st.code}')">${esc(st.name)} ${st.n}</span>`).join('')}</div>` : ''}
-        <div class="small">${x.heads.slice(0, 3).map(h => `<div>· <a href="${esc(h.link || '#')}" target="_blank" rel="noopener">${esc(h.title)}</a> <span class="dim">${esc(h.source || '')} ${esc(h.time || '')}</span></div>`).join('')}</div></div>`; };
+        <div class="small">${x.heads.slice(0, 3).map(h => `<div>${h.tone ? `<span class="tag" style="font-size:10px;${h.tone === '+' ? 'color:var(--up);border-color:var(--up)' : h.tone === '-' ? 'color:var(--down);border-color:var(--down)' : ''}" title="${esc(h.why || '')}">${h.tone === '+' ? '호재' : h.tone === '-' ? '악재' : '중립'}</span> ` : '· '}<a href="${esc(h.link || '#')}" target="_blank" rel="noopener">${esc(h.title)}</a> <span class="dim">${esc(h.source || '')} ${esc(h.time || '')}</span></div>`).join('')}</div></div>`; };
     const nk = (NW.newkw || []).slice(0, 12);
     return `<div class="card" style="margin-bottom:12px"><h3>뉴스로 본 관심 섹터 <span class="small muted">구글 뉴스 최근 1일 ${NW.n_articles}건 · ${esc(NW.asof)} · 기사 수 많은·급증한 테마 순</span></h3>
       ${top.map(row).join('')}
       ${NW.themes.length > 8 ? `<button class="icon-btn" style="font-size:12px;margin-top:6px" onclick="UI.newsAll=!UI.newsAll;renderSector()">${UI.newsAll ? '접기' : `전체 ${NW.themes.length}개 테마 보기`}</button>` : ''}
       ${nk.length ? `<div style="margin-top:10px"><b class="small">새 테마 키워드</b> <span class="small dim">기사 제목의 '○○ 관련주·수혜주·테마주' 중 기존 테마에 없는 것 — 반복되면 themes.txt 에 테마로 추가해 보세요</span>
-        <div style="margin-top:4px">${nk.map(k => `<details style="display:inline-block;margin:2px 4px 2px 0;vertical-align:top"><summary class="tag" style="cursor:pointer">${esc(k.kw)} ${k.n}${k.days > 1 ? ` · ${k.days}일째` : ''}</summary><div class="small" style="max-width:420px">${k.heads.map(h => `<div>· <a href="${esc(h.link || '#')}" target="_blank" rel="noopener">${esc(h.title)}</a></div>`).join('')}</div></details>`).join('')}</div></div>` : ''}
-      <div class="small dim" style="margin-top:6px">출처: Macro Insight 상위 뉴스 + 구글 뉴스 검색(특징주·관련주·테마별 키워드). 제목에 테마 키워드(config/news_keywords.txt)나 종목명이 들어간 기사를 셉니다 — 호재·악재 판단은 하지 않음. 급증 = 5건 이상이면서 7일 평균의 3배 이상(알림 발송).${(NW.errors || []).length ? ' · 수집 오류: ' + NW.errors.map(esc).join(', ') : ''}</div></div>`; })() : '';
+        <div style="margin-top:4px">${nk.map(k => `<details style="display:inline-block;margin:2px 4px 2px 0;vertical-align:top"><summary class="tag" style="cursor:pointer">${esc(k.kw)} ${k.n}${k.days > 1 ? ` · ${k.days}일째` : ''}</summary><div class="small" style="max-width:460px">${(k.cands || []).length ? `<div style="margin:4px 0">후보 종목(관련 기사에 함께 나온 상장사): ${k.cands.map(c => `<span class="tag" style="cursor:pointer" onclick="stockView('KR','${c.code}')">${esc(c.name)} ${c.n}</span>`).join('')}</div>` : ''}${k.heads.map(h => `<div>· <a href="${esc(h.link || '#')}" target="_blank" rel="noopener">${esc(h.title)}</a></div>`).join('')}</div></details>`).join('')}</div></div>` : ''}
+      <div class="small dim" style="margin-top:6px">출처: Macro Insight 상위 뉴스 + 구글 뉴스 검색(특징주·관련주·테마별 키워드). 제목에 테마 키워드(config/news_keywords.txt)나 종목명이 들어간 기사를 셉니다 — 호재·악재 표시는 Claude가 제목만 보고 한 참고 판단(API 키가 있을 때만). 급증 = 5건 이상이면서 7일 평균의 3배 이상(알림 발송).${(NW.errors || []).length ? ' · 수집 오류: ' + NW.errors.map(esc).join(', ') : ''}</div></div>`; })() : '';
   const miss = SC.mk === 'KR' && (M.fix_miss || []).length ? `<details class="note small" style="margin-bottom:8px"><summary>소분류 보정·테마 파일에서 못 찾은 종목 <b>${M.fix_miss.length}개</b> — 눌러서 보기 (정확한 상장 종목명이나 코드로 고쳐 주세요)</summary><div style="margin-top:4px">${M.fix_miss.map(esc).join(' · ')}</div></details>` : '';
   // 월별 순위표: 달마다 1등 → 꼴등 순서로
   const nTop = SC.all ? 999 : 10, hl = SC.hl;
@@ -1537,7 +1538,7 @@ async function renderMM() {
   const box = $('#mmwrap'); if (!box) return;
   const M = await mmLoad();
   if (!$('#mmwrap')) return;
-  if (!M) { const sb = await sectorBlock(); if (!$('#mmwrap')) return; box.innerHTML = `<div class="note">Macro Insight 데이터(경제지표·심리·일정)를 불러오지 못했습니다. <a href="${MM_SITE}" target="_blank">Macro Insight 열기</a></div>` + sb; return; }
+  if (!M) { box.innerHTML = `<div class="note">Macro Insight 데이터(경제지표·심리·일정)를 불러오지 못했습니다. <a href="${MM_SITE}" target="_blank">Macro Insight 열기</a></div>`; return; }
   const S = M.macro_summary || {}, sig = qdSignals();
   document.querySelectorAll('.mmdup').forEach(e => e.remove());
   let h = `<div class="card"><div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center"><span class="tag" style="color:var(--up);border-color:var(--up)">금리↑ 요인 ${S.hawk ?? '-'}</span><span class="tag" style="color:var(--down);border-color:var(--down)">금리↓ 요인 ${S.dove ?? '-'}</span><span class="tag">중립 ${S.flat ?? '-'}</span></div>
@@ -1551,7 +1552,6 @@ async function renderMM() {
     ${m.next ? `<div class="small" style="margin-top:3px">다음 발표 <b>${fd(m.next.date)} ${esc(m.next.time)}</b>${m.next.fc ? ` · 예상 <b>${esc(m.next.fc)}</b>` : ''}</div>` : ''}
     ${spark((m.series || []).slice(-60), 60)}</div>`).join('')}</div>`;
   h = sec('econ', '경제지표', `Macro Insight ${esc((M.updated || '').slice(0, 16).replace('T', ' '))} 수집 · 규칙 기반 참고용 해석 · <a href="${MM_SITE}#macro" target="_blank">자세히 →</a>`, h);
-  h += await sectorBlock();
   // 심리
   h += sec('sent', '시장 심리', '전일 · 1주 · 1개월 · 1년 전과 비교', `<div class="grid gcards">${(M.sentiment || []).map((s, i) => `<div class="card click mcard" onclick="mmSent(${i})">
     <div class="t"><span>${esc(s.name)}</span><span class="dim">${fd(s.date)}</span></div><div class="v">${s.now == null ? '-' : s.scale === 'vix' ? s.now.toFixed(2) : s.now} <span class="small muted">${esc(s.label || '')}</span></div>

@@ -487,7 +487,7 @@ def _summarize(items: list[dict]) -> list[str] | None:
     try:
         resp = session().post("https://api.anthropic.com/v1/messages", timeout=60, headers={
             "x-api-key": key, "anthropic-version": "2023-06-01", "content-type": "application/json"},
-            json={"model": os.environ.get("QD_LLM_MODEL") or "claude-haiku-5-5", "max_tokens": 600,
+            json={"model": os.environ.get("QD_LLM_MODEL") or "claude-haiku-5-5", "max_tokens": 600, "thinking": {"type": "disabled"},
                   "system": "너는 크레딧 시장 담당 애널리스트다. 아래 뉴스 헤드라인만 근거로 사모신용·BDC·CLO 시장 동향을 한국어 3~5개 항목으로 요약하라. "
                             "헤드라인에 없는 숫자나 사실을 지어내지 말고, 숫자를 쓸 때는 어느 매체 보도인지 괄호로 밝혀라. "
                             'JSON 만 출력: {"points":["...","..."]}',

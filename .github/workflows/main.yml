@@ -2,7 +2,7 @@ name: update-dashboard
 
 on:
   schedule:
-    - cron: "20 22 * * 0-4"   # 평일 07:20 KST
+    - cron: "40 21 * * 0-4"   # 평일 06:40 KST (전 종목 섹터 계산으로 45분 걸려 08시 알림 전에 끝나게)
     - cron: "20 9 * * 1-5"    # 평일 18:20 KST
   workflow_dispatch: {}
 
@@ -51,8 +51,12 @@ jobs:
           mkdir -p state
           git add state/
           git diff --cached --quiet || git commit -m "state: $(date -u +'%Y-%m-%d %H:%M') UTC"
-          git pull --rebase --autostash || true
-          git push || echo "push skipped"
+          # 다른 실행·커밋이 먼저 state 를 올렸으면, 충돌 난 state 파일은 이번 실행 결과(가장 최신)를 남김
+          for i in 1 2 3; do
+            git pull --rebase --autostash -X theirs && git push && break
+            git rebase --abort 2>/dev/null || true
+            sleep 5
+          done || echo "push skipped"
       - uses: actions/upload-pages-artifact@v3
         with:
           path: docs

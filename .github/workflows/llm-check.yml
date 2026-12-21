@@ -1,0 +1,52 @@
+name: llm-check
+# Claude API 키 점검용 (수동 실행). 호출 1번, 결과·오류 메시지만 출력. 키 값은 출력하지 않음.
+on:
+  workflow_dispatch:
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Call Claude API once
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          QD_LLM_MODEL: ${{ vars.QD_LLM_MODEL }}
+        run: |
+          python3 - <<'PY'
+          import json, os, urllib.request, urllib.error
+          key = os.environ.get("ANTHROPIC_API_KEY", "")
+          print("키 길이:", len(key), "| 앞부분:", key[:7] + "…" if key else "(없음)")
+          model = os.environ.get("QD_LLM_MODEL") or "claude-haiku-5-5"
+          for label, extra in (("기본", {}), ("thinking 끔", {"thinking": {"type": "disabled"}})):
+              req = urllib.request.Request("https://api.anthropic.com/v1/messages",
+                  data=json.dumps({"model": model, "max_tokens": 300, "messages": [{"role": "user", "content": "OK 한 단어로 답해"}], **extra}).encode(),
+                  headers={"x-api-key": key, "anthropic-version": "2023-06-01", "content-type": "application/json"})
+              try:
+                  r = json.load(urllib.request.urlopen(req, timeout=60))
+                  print(f"[{label}] 성공 · 모델 {model} · stop={r.get('stop_reason')} · 블록={[b.get('type') for b in r.get('content', [])]} · 응답:",
+                        "".join(b.get("text", "") for b in r.get("content", [])), "· usage", r.get("usage"))
+              except urllib.error.HTTPError as e:
+                  print(f"[{label}] 실패 HTTP", e.code, "· 모델", model, "·", e.read().decode()[:400])
+          PY
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Same request as the build (util.session + committee prompt)
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+        run: |
+          pip install -q -r requirements.txt >/dev/null
+          cd scripts && python3 - <<'PY'
+          import os, json
+          from util import session
+          import llm_committee as L
+          key = os.environ["ANTHROPIC_API_KEY"]
+          a = list(L.AGENTS)[0]
+          snap = "삼성전자 (KR) 현재가 100,000\n최근 4개 기간 매출 성장 10%, 영업이익률 15%, ROE 12%"
+          r = session().post("https://api.anthropic.com/v1/messages", timeout=60, headers={
+              "x-api-key": key, "anthropic-version": "2023-06-01", "content-type": "application/json"},
+              json={"model": L.MODEL, "max_tokens": 600, "thinking": {"type": "disabled"}, "system": L.PERSONA[a] + L.RULES, "messages": [{"role": "user", "content": snap}]})
+          print("HTTP", r.status_code)
+          print(r.text[:1200])
+          PY

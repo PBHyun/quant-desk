@@ -1,5 +1,6 @@
 """Quant Desk 빌드: 수집 → 지표 → 전략 점수 → docs/data/*.json 생성.
 실행: python scripts/build.py   (오프라인 테스트: QD_OFFLINE=1 python scripts/build.py)"""
+import datetime
 import logging
 import os
 import re
@@ -601,9 +602,9 @@ def build():
     def apply_variant(row, c, mk):
         spec = var_spec.get(mk)
         if not spec:
-            row["exit_mode"] = "fixed"
-            return row
+            spec = [C.TREND_EXIT, False, False, None]
         mode, wide, mkt, band = spec
+        mode = C.TREND_EXIT if C.TREND_EXIT == "ma" else mode   # 사용자 결정: 청산은 이평선 추적 익절로 고정(필터는 검증 추천을 따름)
         cut = cuts.get(f"trend_{mk}") or 70
         if mkt and not mkt_ok[mk] and row["signal"] == "매수":
             row["signal"] = "관심"
@@ -611,7 +612,27 @@ def build():
         if band and row["buy"] >= cut + band and row["signal"] == "매수":
             row["signal"] = "관심"
             row["tags"] = row.get("tags", []) + ["점수 과열 구간"]
+        # 진입 방식: 신호검증 '진입 비교'에서 앞·뒤 구간 모두 현재보다 나은 안이 있으면 그 조건으로 실제 '매수'를 바꿈 (사용자 결정 12/21)
+        ec = (st_sig.get("entry_compare") or {}).get(mk)
+        kind = (ec or {}).get("pick") or "current"
+        if kind != "current":
+            import sigtest as _SG
+            ok = _SG.live_entry_ok(kind, c["df"], row, ec)
+            blocked = any(str(t).startswith("실적 D-") for t in row.get("tags", [])) or "유동성 부족" in row.get("tags", []) \
+                or (row.get("tv20") is not None and row["tv20"] < C.MIN_TRADING_VALUE[mk])
+            if ok and not blocked:
+                e = float(c["df"]["close"].iloc[-1])
+                st_ = _SG._stop_for(c["df"], c["df"].index[-1], e)
+                row.update(signal="매수", entry=round(e, 2 if mk == "US" else 0), stop=round(st_, 2 if mk == "US" else 0),
+                           entry_type="현재가", risk_pct=(e - st_) / e)
+                row["tags"] = row.get("tags", []) + [f"진입: {_SG.ENTRY_NAME[kind]}"]
+            elif row["signal"] == "매수":
+                row["signal"] = "관심"
+                row["tags"] = row.get("tags", []) + [f"진입 방식 변경({_SG.ENTRY_NAME[kind]}) 조건 미충족"]
+        row["entry_method"] = kind
         row["exit_mode"] = mode
+        if mode == "ma":
+            row["exit_rule"] = "고정 목표 없음 · 종가 20일선 이탈 → 다음 날 30% 매도 · 종가 50일선 이탈 → 나머지 전량 매도 · 초기 손절선은 유지 · 목표가는 참고(52주 고점/2.5R)"
         if mode == "trail" and row.get("entry") and row.get("stop"):
             e = float(row["entry"])
             stop = float(row["stop"])
@@ -809,7 +830,7 @@ def build():
     sg_state = os.path.join(C.STATE_DIR, "sigtest_result.json")
     _sg_prev = read_json(sg_state, {}) or {}
     weekly_due = os.environ.get("QD_BACKTEST") == "1" or (
-        d["mode"] == "LIVE" and (_sg_prev.get("week") != wk or _sg_prev.get("version", 1) < 2
+        d["mode"] == "LIVE" and (_sg_prev.get("week") != wk or _sg_prev.get("version", 1) < 4
                                  or "rebal_days" not in ((read_json(bt_state, {}) or {}).get("rules") or {})))   # 검증·운용 규칙이 바뀌면 바로 재실행
     elapsed = (now_kst() - t0).total_seconds() / 60
     mark("전략·위원회·모의매매")
@@ -855,7 +876,25 @@ def build():
             bench = {"KR": kospi, "US": None}
         # 신호 검증
         kr_flows = {c["code"]: c["flows"] for c in ctxs if c["market"] == "KR" and c["flows"] is not None}
-        sg = safe(lambda: sigtest.run(long_kr, long_us, kr_flows, bench), None, "신호 검증")
+        # 시점별 지수 구성종목 (생존자 편향 제거): 기록이 시작월부터 빠짐없이 있을 때만 적용
+        pit = None
+        if d["mode"] == "LIVE":
+            import pit_universe as PIT
+            pst = safe(PIT.collect, {}, "시점별 구성종목") or {}
+            info = {"coverage": PIT.coverage(pst), "complete": PIT.complete(pst)}
+            if info["complete"]:
+                extra = sorted(PIT.all_codes(pst) - set(long_kr))
+                with ThreadPoolExecutor(6) as ex:
+                    got = dict(zip(extra, ex.map(lambda c: safe(lambda: data_kr.long_ohlcv(c), None, f"편출종목 일봉 {c}")
+                                                 or PIT.ohlcv_krx(c), extra)))
+                got = {c: v for c, v in got.items() if v is not None and len(v) > 60}
+                info.update(removed_codes=len(extra), removed_with_price=len(got))
+                long_kr = {**long_kr, **got}
+                pit = {"mem": PIT.membership(pst), "info": info}
+            else:
+                pit = {"mem": None, "info": info}
+            log.info("시점별 구성종목: %s", info)
+        sg = safe(lambda: sigtest.run(long_kr, long_us, kr_flows, bench, pit), None, "신호 검증")
         if sg:
             sg["week"] = wk
             write_json(sg_state, sg)
@@ -1015,6 +1054,41 @@ def build():
             return {k: g.get(k) for k in ("name", "n", "mcap", "r1", "r5", "r10", "r20", "r60", "r120", "ytd", "label", "top5",
                                           "up20", "near_hi", "tv_chg", "vol_chg", "opm", "per", "f20", "i20", "monthly", "pos")} | \
                 {"top": [{"code": x["code"], "name": x["name"], "r20": x.get("r20"), "mcap": x.get("mcap")} for x in st if x]}
+        # 아침 알림용 한 묶음 (state 에도 저장 → 예약 작업이 저장소에서 바로 읽음)
+        def _brief():
+            nw = sect.get("news") or {}
+            st_ = sect["stocks"]
+            def cands(mk, k=10):
+                cs = (sect["markets"].get(mk) or {}).get("cands") or []
+                out_ = []
+                for c in cs[:k]:
+                    x = st_.get(f"{mk}:{c['code']}") or {}
+                    out_.append({"name": x.get("name"), "code": c["code"], "group": c["group"], "label": c["label"], "full": c.get("full"),
+                                 "r20": x.get("r20"), "off_hi": x.get("off_hi"), "tv_chg": x.get("tv_chg"), "align": c.get("align"),
+                                 "f5i5": (x.get("f5") or 0) + (x.get("i5") or 0) if mk == "KR" else None})
+                return out_
+            lead = []
+            for mk, M in sect["markets"].items():
+                for L in M["levels"]:
+                    if L["key"] == "big":
+                        continue
+                    for g in L["groups"]:
+                        if g.get("label") in ("주도 지속", "신규 부상") or (g.get("top5") or 0) >= 3:
+                            lead.append({"mk": mk, "level": L["name"], "name": g["name"], "label": g.get("label"), "top5": g.get("top5"),
+                                         "r5": g.get("r5"), "r20": g.get("r20"), "ytd": g.get("ytd")})
+            lead.sort(key=lambda x: -(x["r20"] or -9))
+            return {"asof": sect["asof"], "site": "https://pbhyun.github.io/quant-desk/#sector",
+                    "news_spike": [{k: x.get(k) for k in ("name", "n", "avg7", "tone")} | {"head": (x["heads"] or [{}])[0].get("title")}
+                                   for x in nw.get("themes", []) if x.get("spike")],
+                    "news_top": [{k: x.get(k) for k in ("name", "n", "avg7", "tone")} | {"heads": [h["title"] for h in x["heads"][:2]]}
+                                 for x in nw.get("themes", [])[:6]],
+                    "newkw": [{"kw": k["kw"], "n": k["n"], "days": k.get("days"), "cands": [c["name"] for c in k.get("cands", [])[:5]]}
+                              for k in nw.get("newkw", [])[:8]],
+                    "cands_kr": cands("KR"), "cands_us": cands("US", 5), "lead": lead[:12],
+                    "alerts": [a for a in s_alerts]}
+        br = _brief()
+        write_json(os.path.join(C.DATA_DIR, "brief.json"), br)
+        write_json(os.path.join(C.STATE_DIR, "brief.json"), br)
         write_json(os.path.join(C.DATA_DIR, "sectors_summary.json"), {
             "asof": sect["asof"], "cur": sect["cur"], "src": "Quant Desk 종목 기준 대·소분류",
             "markets": {mk: {"bench": M["bench"], "n": M["n"], "breadth": _breadth(mk),
@@ -1038,6 +1112,36 @@ def build():
             ap = os.path.join(C.DATA_DIR, "alerts.json")
             prev_new = (read_json(ap, {}) or {}).get("new", 0)
             write_json(ap, {"recent": recent, "new": prev_new + len(s_alerts)})
+
+    # ---------- PB 투자 터미널용 요약 (state/ 에 저장 → 저장소에서 바로 읽힘) ----------
+    import pb_export
+    pbx = safe(lambda: pb_export.build(now_kst().strftime("%Y-%m-%d %H:%M"), out, com_rows, sect), None, "PB 내보내기")
+    if pbx:
+        write_json(os.path.join(C.STATE_DIR, "pb_export.json"), pbx)
+    # 아침 알림에 PB 터미널 신호 한 줄: AI 위원회 '매수' 종목 수·상위 3, 그중 7일 안 실적 발표
+    bp = os.path.join(C.STATE_DIR, "brief.json")
+    br = read_json(bp, None) if os.path.exists(bp) else None
+    if br and com_rows:
+        today = now_kst().date()
+        buy = sorted([r for r in com_rows if (r.get("verdict") or {}).get("entry") == "매수"],
+                     key=lambda r: -((r.get("verdict") or {}).get("entry_score") or 0))
+        earn = {}
+        for k in ("trend", "value"):
+            for r in out.get(k, []):
+                if r.get("earnings"):
+                    earn[(r["market"], r["code"])] = str(r["earnings"])[:10]
+        soon = []
+        for r in buy:
+            e = earn.get((r["market"], r["code"]))
+            try:
+                if e and 0 <= (datetime.date.fromisoformat(e) - today).days <= 7:
+                    soon.append(f"{r['name']}({e[5:]})")
+            except ValueError:
+                pass
+        br["pb"] = {"buy_kr": sum(r["market"] == "KR" for r in buy), "buy_us": sum(r["market"] == "US" for r in buy),
+                    "top": [f"{r['name']}" for r in buy[:3]], "earn_soon": soon[:5]}
+        write_json(bp, br)
+        write_json(os.path.join(C.DATA_DIR, "brief.json"), br)
 
     # ---------- 차트 데이터 ----------
     need = {(c["market"], c["code"]) for c in ctxs}  # AI 위원회가 전 종목을 다루므로 전체 차트 생성

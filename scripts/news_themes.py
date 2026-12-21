@@ -142,11 +142,28 @@ def build(themes: list[dict], names: dict, mode: str | None) -> dict:
     for a in al:
         for m in re.finditer(r"([가-힣A-Za-z0-9·]{2,12})\s*(?:관련주|수혜주|테마주)", a["title"]):
             k = m.group(1)
-            if k in STOP or k in NOISE or k.lower() in known.lower() or re.search(r"(에|의|을|를|은|는|이|가|로|와|과|도|만|서)$", k) \
+            if k in STOP or k in NOISE or k.lower() in known.lower() or re.search(r"(에|의|을|를|은|는|에서|으로)$", k) \
                     or k in names_set:
                 continue
             newkw.setdefault(k, []).append({kk: a[kk] for kk in ("title", "link", "source", "time")})
     newkw = sorted(({"kw": k, "n": len(v), "heads": v[:4]} for k, v in newkw.items()), key=lambda x: -x["n"])[:20]
+    # 새 키워드 → '○○ 관련주' 추가 검색으로 함께 언급된 상장 종목을 후보로 (테마로 만들지는 사람이 확인 후 themes.txt 에)
+    def cand(k):
+        try:
+            res = _rss(f'"{k}" 관련주') + _rss(f'"{k}" 수혜주')
+        except Exception:  # noqa: BLE001
+            return k["kw"], {}
+        cnt = {}
+        for a in res[:80] + k["heads"]:
+            for c_, nm in names.items():
+                if len(nm) >= 3 and nm in a["title"]:
+                    cnt[c_] = cnt.get(c_, 0) + 1
+        return k["kw"], cnt
+    with ThreadPoolExecutor(4) as ex:
+        cands = dict(ex.map(lambda k: (k["kw"], cand(k)[1]), newkw[:10]))
+    for k in newkw:
+        cc = cands.get(k["kw"]) or {}
+        k["cands"] = [{"code": c_, "name": names[c_], "n": n} for c_, n in sorted(cc.items(), key=lambda x: -x[1])[:10]]
     # 일별 기록 → 7일 평균 대비 급증
     st = read_json(STATE, {}) or {}
     days = st.get("days", {})
@@ -172,8 +189,71 @@ def build(themes: list[dict], names: dict, mode: str | None) -> dict:
             alerts.append(f"{x['name']} 기사 {x['n']}건 (7일 평균 {x['avg7']}) · {x['heads'][0]['title'][:60]}")
             akeys.append(f"news|{x['name']}")
     write_json(STATE, {"days": days, "kw": kwlog, "alerted": alerted})
+    tone_ok = _tone(out)          # ANTHROPIC_API_KEY 있으면 상위 기사 호재·악재 분류
     out.sort(key=lambda x: (-x["spike"], -(x["n"] / max(x["avg7"] or 1, 1)), -x["n"]))
     log.info("뉴스 관심 섹터: 기사 %d · 테마 매칭 %d · 급증 %d · 새 키워드 %d%s", len(al), len(out), sum(x["spike"] for x in out),
              len(newkw), (" · 오류 " + "; ".join(errs[:3])) if errs else "")
-    return {"asof": now_kst().strftime("%Y-%m-%d %H:%M"), "n_articles": len(al), "themes": out, "newkw": newkw, "errors": errs,
+    return {"asof": now_kst().strftime("%Y-%m-%d %H:%M"), "n_articles": len(al), "themes": out, "newkw": newkw, "errors": errs, "tone": tone_ok,
             "_alerts": [{"ts": today, "kind": "sector", "level": "info", "title": f"[뉴스] 기사 급증 테마 {len(alerts)}개", "lines": alerts, "keys": akeys}] if alerts else []}
+
+
+TONE_CACHE = os.path.join(C.STATE_DIR, "news_tone.json")
+TONE_MAX = 60          # 한 번에 분류할 최대 기사 수 (비용 상한)
+
+
+def _tone(out: list[dict]) -> str | None:
+    """기사 제목을 테마 관점에서 호재/악재/중립으로 분류 (Claude API, 제목 단위 캐시). 키가 없으면 건너뜀."""
+    import hashlib
+    import json as _json
+    key = os.environ.get("ANTHROPIC_API_KEY")
+    if not key:
+        return None
+    model = os.environ.get("QD_LLM_MODEL") or "claude-haiku-5-5"
+    cache = read_json(TONE_CACHE, {}) or {}
+    todo = []
+    for x in sorted(out, key=lambda x: -x["n"])[:20]:
+        for h in x["heads"][:4]:
+            k = hashlib.sha256(f"{x['name']}|{h['title']}".encode()).hexdigest()[:20]
+            h["_k"] = k
+            if k not in cache and len(todo) < TONE_MAX:
+                todo.append((k, x["name"], h["title"]))
+    if todo:
+        lines = "\n".join(f"{i}. [{t}] {ttl}" for i, (_, t, ttl) in enumerate(todo))
+        prompt = ("아래는 한국 주식 테마와 그 테마에 연결된 뉴스 제목이다. 각 줄의 제목이 그 테마 종목 주가에 "
+                  "호재(+), 악재(-), 중립(0) 중 무엇인지 판단하라. 제목만 보고 판단하고 추측은 최소화한다. "
+                  "JSON 배열만 출력: [{\"i\":번호,\"t\":\"+\"|\"-\"|\"0\",\"why\":\"20자 이내 이유\"}]\n\n" + lines)
+        try:
+            r = session().post("https://api.anthropic.com/v1/messages", timeout=90, headers={
+                "x-api-key": key, "anthropic-version": "2023-06-01", "content-type": "application/json"},
+                json={"model": model, "max_tokens": 4000, "thinking": {"type": "disabled"}, "messages": [{"role": "user", "content": prompt}]}).json()
+            if "error" in r:
+                err = r.get("error") or {}
+                raise RuntimeError(f"API 오류 {err.get('type')}: {str(err.get('message'))[:200]}")
+            txt = "".join(b.get("text", "") for b in r.get("content", []))
+            arr = _json.loads(re.search(r"\[.*\]", txt, re.S).group(0))
+            for it in arr:
+                i = int(it["i"])
+                if 0 <= i < len(todo) and it.get("t") in ("+", "-", "0"):
+                    cache[todo[i][0]] = {"t": it["t"], "why": str(it.get("why", ""))[:40]}
+        except Exception as e:  # noqa: BLE001
+            log.warning("뉴스 호재·악재 분류 실패: %s", str(e)[:120])
+        if len(cache) > 3000:
+            cache = dict(list(cache.items())[-2000:])
+        write_json(TONE_CACHE, cache)
+    n = 0
+    for x in out:
+        pos = neg = 0
+        for h in x["heads"]:
+            v = cache.get(h.pop("_k", ""), None)
+            if v:
+                h["tone"], h["why"] = v["t"], v["why"]
+                pos += v["t"] == "+"
+                neg += v["t"] == "-"
+                n += 1
+        if pos or neg:
+            x["tone"] = {"pos": pos, "neg": neg}
+    for x in out:
+        for h in x["heads"]:
+            h.pop("_k", None)
+    log.info("뉴스 호재·악재 분류: 새로 %d · 표시 %d (%s)", len(todo), n, model)
+    return model
