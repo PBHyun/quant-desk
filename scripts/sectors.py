@@ -19,6 +19,9 @@ from util import log, now_kst, read_json, safe, write_json
 STATE = os.path.join(C.STATE_DIR, "sector_monthly.json")
 THEMES = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "config", "themes.txt")
 HORIZONS = (5, 10, 20, 60, 120)
+# 유니버스 표(S&P GICS 이름)와 Yahoo sector 이름을 하나로 — 같은 섹터가 두 줄로 나뉘지 않게
+GICS2Y = {"Information Technology": "Technology", "Health Care": "Healthcare", "Financials": "Financial Services",
+          "Consumer Discretionary": "Consumer Cyclical", "Consumer Staples": "Consumer Defensive", "Materials": "Basic Materials"}
 LEVELS = {"KR": [("big", "대분류"), ("ind", "소분류"), ("theme", "테마")],
           "US": [("big", "Sector"), ("ind", "Industry"), ("theme", "테마")]}
 
@@ -269,7 +272,7 @@ def build(ctxs: list[dict], d: dict, kr_ind: dict | None) -> dict:
             r["ind"] = kr_map.get(c["code"]) or ""
         else:
             info = c.get("_info") or usf.get(c["code"]) or {}
-            r["big"] = info.get("sector") or c.get("sector") or ""
+            r["big"] = info.get("sector") or GICS2Y.get(c.get("sector") or "", c.get("sector") or "")
             r["ind"] = info.get("industry") or ""
         r["themes"] = [t["name"] for t in themes if c["code"] in t["codes"]]
 
