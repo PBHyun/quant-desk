@@ -455,11 +455,12 @@ def collect():
                 sec = data_dart.ksic_sector(ind)
                 if sec:
                     kr_sectors[c] = sec
+        kr_company = safe(lambda: data_dart.company_info(list(kr_px.keys()), cmap or {}), {}, "DART 기업개황") or {}
     else:
-        kr_policy = {}
+        kr_policy, kr_company = {}, {}
     return dict(macro=macro, macro_raw=macro_raw, kr_uni=kr_uni, kr_px=kr_px, kr_fl=kr_fl, us_uni=us_uni, us_px=us_px,
                 us_fund=us_fund, f13=f13, etf=etf, fin=fin, mode="LIVE", kr_sectors=kr_sectors, earnings=earnings, fin_q=fin_q,
-                kr_policy=kr_policy, kr_secval=kr_secval, inst13=inst13)
+                kr_policy=kr_policy, kr_secval=kr_secval, inst13=inst13, kr_company=kr_company)
 
 
 def build():
@@ -916,15 +917,44 @@ def build():
                  "i5": float(ia.tail(5).sum()) if ia is not None else 0.0, "i20": float(ia.tail(20).sum()) if ia is not None else 0.0}
             rows.append(r)
             sec = c.get("sector") or "기타"
-            b = by_sec.setdefault(sec, {"sector": sec, "f20": 0.0, "i20": 0.0, "n": 0, "mcap": 0.0})
+            b = by_sec.setdefault(sec, {"sector": sec, "f5": 0.0, "i5": 0.0, "f20": 0.0, "i20": 0.0, "n": 0, "mcap": 0.0, "stocks": []})
+            b["f5"] += r["f5"]; b["i5"] += r["i5"]
             b["f20"] += r["f20"]; b["i20"] += r["i20"]; b["n"] += 1; b["mcap"] += mcap if mcap and mcap == mcap else 0
+            # 종목별 상세 (업종 행을 누르면 보여줄 표) — 금액은 원 단위
+            dfp = c["df"]
+            tv20 = float((dfp["close"] * dfp["volume"]).tail(20).sum()) if "volume" in dfp else None
+            def last(sr, n):
+                return float(sr.tail(n).sum()) if sr is not None else None
+            sub = {k: (fl[k].fillna(0) if k in fl and fl[k].notna().tail(20).sum() >= 10 else None)
+                   for k in ("pension_amt", "trust_amt", "pe_amt")}
+            fa_d, ia_d = fa.tail(20), (ia.tail(20) if ia is not None else None)
+            both = 0                 # 외국인·기관 동반 연속 순매수일
+            if ia_d is not None:
+                for x, y in zip(reversed(fa_d.tolist()), reversed(ia_d.tolist())):
+                    if x > 0 and y > 0:
+                        both += 1
+                    else:
+                        break
+            fund = c["fund"]
+            b["stocks"].append({
+                "code": c["code"], "name": c["name"], "ex": c.get("exchange", ""), "price": c["price"], "chg1d": c.get("chg1d"),
+                "mcap": mcap if mcap and mcap == mcap else None, "per": fund.get("per"), "pbr": fund.get("pbr"),
+                "fr": float(fr.iloc[-1]) if len(fr) else None, "fr_chg20": float(fr.iloc[-1] - fr.iloc[-20]) if len(fr) >= 20 else None,
+                "f1": float(fa.iloc[-1]) if len(fa) else None, "i1": float(ia.iloc[-1]) if ia is not None and len(ia) else None,
+                "f5": r["f5"], "f20": r["f20"], "i5": r["i5"], "i20": r["i20"],
+                "pen20": last(sub["pension_amt"], 20), "tru20": last(sub["trust_amt"], 20), "pe20": last(sub["pe_amt"], 20),
+                "int20": (r["f20"] + r["i20"]) / tv20 if tv20 else None, "both": both})
         if not rows:
             return {}
+        for b in by_sec.values():
+            b["stocks"].sort(key=lambda x: -(x["f20"] + x["i20"]))
         secs = sorted((b for b in by_sec.values() if b["n"] >= 2), key=lambda b: -(b["f20"] + b["i20"]))
         return {"n": len(rows), "f5": sum(r["f5"] for r in rows), "f20": sum(r["f20"] for r in rows),
                 "i5": sum(r["i5"] for r in rows), "i20": sum(r["i20"] for r in rows),
                 "fr_now": fr_now / w_sum if w_sum else None, "fr_chg20": (fr_now - fr_old) / w_sum if w_sum else None,
-                "sec_in": [b for b in secs if b["f20"] + b["i20"] > 0][:6], "sec_out": [b for b in reversed(secs) if b["f20"] + b["i20"] < 0][:6]}
+                "sec_in": [b["sector"] for b in secs if b["f20"] + b["i20"] > 0][:6],
+                "sec_out": [b["sector"] for b in reversed(secs) if b["f20"] + b["i20"] < 0][:6],
+                "secs": secs}
     kr_mkt = safe(kr_market_flow, {}, "국내 수급 합산") or {}
 
     principle = ("graham", "munger", "lynch", "oneil")
@@ -941,6 +971,9 @@ def build():
         "generated": now_kst().strftime("%Y-%m-%d %H:%M"), "flows": flows, "kr_market": kr_mkt,
         "all_weather": gurus.all_weather(d["etf"], quad), "bogle": gurus.bogle_table(d["etf"]), "top_sectors": sec_rank[:6],
         "dalio": quad, "pendulum": pend, "liquidity": liq, "regime": {"KR": kr_reg["score"], "US": us_reg["score"]}})
+
+    if d.get("kr_company"):
+        write_json(os.path.join(C.DATA_DIR, "kr_company.json"), d["kr_company"])
 
     # ---------- 차트 데이터 ----------
     need = {(c["market"], c["code"]) for c in ctxs}  # AI 위원회가 전 종목을 다루므로 전체 차트 생성
@@ -966,7 +999,10 @@ def build():
                             for i, r in df[["open", "high", "low", "close", "volume"]].iterrows()]}
         if c["flows"] is not None:
             fl = c["flows"].tail(40)
-            payload["flows"] = [[i.strftime("%Y-%m-%d"), r.foreign, r.inst, r.foreign_ratio] for i, r in fl.iterrows()]
+            g = lambda r, k: (None if k not in fl or r[k] != r[k] else float(r[k]))
+            # [날짜, 외국인 수량, 기관 수량, 외인보유율, 외국인 금액, 기관 금액, 연기금 금액, 투신 금액, 사모 금액] — 앞 4칸은 기존 형식 유지
+            payload["flows"] = [[i.strftime("%Y-%m-%d"), r.foreign, r.inst, r.foreign_ratio, g(r, "foreign_amt"), g(r, "inst_amt"),
+                                 g(r, "pension_amt"), g(r, "trust_amt"), g(r, "pe_amt")] for i, r in fl.iterrows()]
         write_json(os.path.join(C.DATA_DIR, "charts", f"{c['market']}_{c['code']}.json"), payload)
         n += 1
 

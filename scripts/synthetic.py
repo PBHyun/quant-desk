@@ -256,10 +256,10 @@ def flows():
            "cash": 1.1e11, "gold": 1.6e11, "cmdty": 1.5e9, "infra": 9e9, "btc": 7e10}
     buckets = []
     for key, name, ts, kind in F.ETF_BUCKETS:
-        wk = [(d, round((drift[key] + rnd.gauss(0, abs(drift[key]) * 1.2)) / 1e6, 1)) for d in weeks]
+        wk = [(d, round((drift.get(key, 1e8) + rnd.gauss(0, abs(drift.get(key, 1e8)) * 1.2)) / 1e6, 1)) for d in weeks]
         f = [v * 1e6 for _, v in wk]
-        buckets.append({"key": key, "name": name, "kind": kind, "tickers": ts, "ok": True, "aum": aum[key], "f1w": f[-1],
-                        "f4w": sum(f[-4:]), "f13w": sum(f[-13:]), "pct4w": sum(f[-4:]) / aum[key], "weekly": wk, "src": "DEMO"})
+        buckets.append({"key": key, "name": name, "kind": kind, "tickers": ts, "ok": True, "aum": aum.get(key, 1e10), "f1w": f[-1],
+                        "f4w": sum(f[-4:]), "f13w": sum(f[-13:]), "pct4w": sum(f[-4:]) / aum.get(key, 1e10), "weekly": wk, "src": "DEMO"})
     tot = [7800.0]
     for _ in weeks[1:]:
         tot.append(tot[-1] + rnd.gauss(12, 25))

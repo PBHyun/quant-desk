@@ -569,3 +569,61 @@ def induty_map(codes: list[str], cmap: dict) -> dict:
         write_json(INDUTY_CACHE, cache)
         log.info("DART 업종코드: 새로 %d / 보유 %d", len([c for c in todo if c in cache]), len(cache))
     return {c: cache[c] for c in codes if c in cache}
+
+
+# ---------------- 기업개황 (수급 업종 → 종목 상세 화면용) ----------------
+COMPANY_CACHE = os.path.join(C.STATE_DIR, "dart_company.json")
+COMPANY_TTL_DAYS = 90      # 대표·주소·홈페이지는 자주 안 바뀜 → 90일마다 다시 받음
+COMPANY_MAX_NEW = 400      # 한 번 실행에 새로 받는 최대 건수 (일일 호출 한도 보호)
+
+
+def company_info(codes: list[str], cmap: dict) -> dict:
+    """종목코드 → DART 기업개황 요약 {대표, 설립일, 결산월, 주소, 홈페이지, 영문명, 법인구분, KSIC}. 캐시 후 90일마다 갱신."""
+    from concurrent.futures import ThreadPoolExecutor
+    cache = read_json(COMPANY_CACHE, {}) or {}
+    today = now_kst().strftime("%Y-%m-%d")
+
+    def stale(c):
+        t = (cache.get(c) or {}).get("t")
+        if not t:
+            return True
+        try:
+            return (now_kst().date() - __import__("datetime").date.fromisoformat(t)).days >= COMPANY_TTL_DAYS
+        except ValueError:
+            return True
+    todo = [c for c in codes if c in cmap and stale(c)][:COMPANY_MAX_NEW]
+
+    def job(c):
+        if _DOWN["down"]:
+            return c, None
+        time.sleep(0.05)
+        try:
+            j = session().get(f"{API}/company.json", timeout=20, params={"crtfc_key": KEY(), "corp_code": cmap[c]}).json()
+        except Exception:  # noqa: BLE001
+            return c, None
+        if j.get("status") != "000":
+            return c, None
+        est = str(j.get("est_dt") or "")
+        hm = str(j.get("hm_url") or "").strip()
+        if hm and not hm.startswith("http"):
+            hm = "http://" + hm
+        return c, {"ceo": (j.get("ceo_nm") or "").strip(), "est": f"{est[:4]}-{est[4:6]}-{est[6:8]}" if len(est) == 8 else "",
+                   "acc_mt": (j.get("acc_mt") or "").strip(), "adres": (j.get("adres") or "").strip(), "hm": hm,
+                   "eng": (j.get("corp_name_eng") or "").strip(), "cls": {"Y": "유가증권", "K": "코스닥", "N": "코넥스"}.get(j.get("corp_cls"), ""),
+                   "induty": j.get("induty_code") or "", "corp": cmap[c], "t": today}
+    got = 0
+    with ThreadPoolExecutor(4) as ex:
+        for c, v in ex.map(job, todo):
+            if v:
+                cache[c] = v
+                got += 1
+    if todo:
+        write_json(COMPANY_CACHE, cache)
+        log.info("DART 기업개황: 새로 %d / 보유 %d", got, len(cache))
+    out = {}
+    for c in codes:
+        v = cache.get(c)
+        if v:
+            out[c] = {k: x for k, x in v.items() if k != "t"}
+            out[c]["ksic"] = ksic_sector(v.get("induty"))
+    return out

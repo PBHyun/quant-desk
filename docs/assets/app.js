@@ -468,7 +468,14 @@ async function detail(k, mk, code, planOverride) {
     $('#cap').oninput = calc; $('#rk').oninput = calc; calc();
     const j = await fetch(`data/charts/${mk}_${code}.json`).then(x => x.ok ? x.json() : null).catch(() => null);
     if (!j) return $('#dc').innerHTML = '<div class="empty">차트 데이터 없음</div>';
-    const ch = LightweightCharts.createChart($('#dc'), {...chartTheme(), localization: {priceFormatter: v => mk === 'US' ? v.toFixed(2) : Math.round(v).toLocaleString('ko-KR')}});
+    stockChart($('#dc'), j, mk, r);
+    if (j.flows) $('#flowtbl').innerHTML = `<h3>최근 수급 (주, 순매수량)</h3><div class="tablewrap" style="max-height:220px;overflow:auto"><table><thead><tr><th class="l">날짜</th><th>외국인</th><th>기관</th><th>외인보유율</th></tr></thead><tbody>
+      ${j.flows.slice(-15).reverse().map(f => `<tr><td class="l">${f[0]}</td><td class="num ${cls(f[1])}">${isNum(f[1]) ? Math.round(f[1]).toLocaleString() : '-'}</td><td class="num ${cls(f[2])}">${isNum(f[2]) ? Math.round(f[2]).toLocaleString() : '-'}</td><td class="num">${isNum(f[3]) ? f[3].toFixed(2) + '%' : '-'}</td></tr>`).join('')}</tbody></table></div>`;
+  });
+}
+/* 캔들 + 이평선 + 거래량 + (진입·손절·목표·POC) — 종목 상세·수급 업종 상세 공용 */
+function stockChart(el, j, mk, r = {}) {
+    const ch = LightweightCharts.createChart(el, {...chartTheme(), localization: {priceFormatter: v => mk === 'US' ? v.toFixed(2) : Math.round(v).toLocaleString('ko-KR')}});
     const up = getComputedStyle(document.body).getPropertyValue('--up').trim(), dn = getComputedStyle(document.body).getPropertyValue('--down').trim();
     const cs = ch.addCandlestickSeries({upColor: up, downColor: dn, borderUpColor: up, borderDownColor: dn, wickUpColor: up, wickDownColor: dn});
     const bars = j.bars.map(b => ({time: b[0], open: b[1], high: b[2], low: b[3], close: b[4]}));
@@ -489,8 +496,85 @@ async function detail(k, mk, code, planOverride) {
     if (r.target) cs.createPriceLine({price: r.target, color: up, lineWidth: 1, lineStyle: L.Dashed, title: '목표'});
     if (j.poc) cs.createPriceLine({price: j.poc, color: '#8b94a7', lineWidth: 1, lineStyle: L.Dotted, title: 'POC'});
     ch.timeScale().fitContent();
-    if (j.flows) $('#flowtbl').innerHTML = `<h3>최근 수급 (주, 순매수량)</h3><div class="tablewrap" style="max-height:220px;overflow:auto"><table><thead><tr><th class="l">날짜</th><th>외국인</th><th>기관</th><th>외인보유율</th></tr></thead><tbody>
-      ${j.flows.slice(-15).reverse().map(f => `<tr><td class="l">${f[0]}</td><td class="num ${cls(f[1])}">${isNum(f[1]) ? Math.round(f[1]).toLocaleString() : '-'}</td><td class="num ${cls(f[2])}">${isNum(f[2]) ? Math.round(f[2]).toLocaleString() : '-'}</td><td class="num">${isNum(f[3]) ? f[3].toFixed(2) + '%' : '-'}</td></tr>`).join('')}</tbody></table></div>`;
+    return ch;
+}
+
+/* ---------------- 시황 > 외국인·기관 수급: 업종 → 종목별 순매수 금액 → 종목 상세 ---------------- */
+const KS = {sec: '', sort: 's20'};
+const eokN = v => isNum(v) ? `<span class="${cls(v)}">${v > 0 ? '+' : ''}${Math.round(v / 1e8).toLocaleString('ko-KR')}</span>` : '<span class="dim">-</span>';
+const KS_SORT = {s20: ['외+기 20일', x => x.f20 + x.i20], s5: ['외+기 5일', x => x.f5 + x.i5], f20: ['외국인 20일', x => x.f20], i20: ['기관 20일', x => x.i20], int20: ['강도', x => x.int20 ?? -9], mcap: ['시총', x => x.mcap || 0]};
+function krSector(sec) {
+  const KM = D.sum?.kr_market || {}, secs = KM.secs || [];
+  if (sec !== undefined) KS.sec = sec;
+  const b = secs.find(x => x.sector === KS.sec);
+  const opts = `<select onchange="krSector(this.value)" style="font-size:14px"><option value="">전체 업종 (${secs.length})</option>${secs.map(x => `<option value="${esc(x.sector)}" ${x.sector === KS.sec ? 'selected' : ''}>${esc(x.sector)} · ${Math.round((x.f20 + x.i20) / 1e8).toLocaleString('ko-KR')}억</option>`).join('')}</select>`;
+  if (!b) {   // 업종 목록
+    openModal(`<h3 style="font-size:18px">업종별 외국인·기관 순매수 <span class="small muted">단위 억원 · 수급 탭 ${KM.n}종목 합산</span></h3>
+      <div class="controls">${opts}</div>
+      <div class="tablewrap"><table><thead><tr><th class="l">업종</th><th>외국인 5일</th><th>외국인 20일</th><th>기관 5일</th><th>기관 20일</th><th>합계 20일</th></tr></thead><tbody>
+      ${secs.map(x => `<tr onclick="krSector(${esc(JSON.stringify(x.sector))})"><td class="l"><b>${esc(x.sector)}</b> <span class="dim small">${x.n}종목</span></td><td class="num">${eokN(x.f5)}</td><td class="num">${eokN(x.f20)}</td><td class="num">${eokN(x.i5)}</td><td class="num">${eokN(x.i20)}</td><td class="num"><b>${eokN(x.f20 + x.i20)}</b></td></tr>`).join('')}</tbody></table></div>
+      <div class="small dim">행을 누르면 업종 안 종목별 금액.</div>`);
+    return;
+  }
+  const [, key] = KS_SORT[KS.sort], rows = [...b.stocks].sort((x, y) => key(y) - key(x));
+  const tot = b.f20 + b.i20, mx = Math.max(1, ...rows.map(x => Math.abs(x.f20 + x.i20)));
+  openModal(`<h3 style="font-size:18px">${esc(b.sector)} <span class="small muted">${b.n}종목 · 시총 ${b.mcap ? (b.mcap / 1e12).toFixed(1) + '조' : '-'} · 단위 억원</span></h3>
+    <div class="controls">${opts} <span class="small muted">정렬</span> ${Object.entries(KS_SORT).map(([k, [n]]) => `<button class="icon-btn" style="font-size:12px;${KS.sort === k ? 'border-color:var(--accent);color:var(--accent)' : ''}" onclick="KS.sort='${k}';krSector()">${n}</button>`).join(' ')}</div>
+    <div class="plan"><div><small>외국인 5일 / 20일</small><b>${eokN(b.f5)}억</b><small>20일 ${eokN(b.f20)}억</small></div><div><small>기관 5일 / 20일</small><b>${eokN(b.i5)}억</b><small>20일 ${eokN(b.i20)}억</small></div>
+      <div><small>외+기 20일 합계</small><b>${eokN(tot)}억</b></div></div>
+    <div class="tablewrap"><table><thead><tr><th class="l">종목</th><th>현재가</th><th class="hm">PER · PBR</th><th>외국인<br><span class="dim small">20일 / 5일·당일</span></th><th>기관<br><span class="dim small">20일 / 5일·당일</span></th><th>외+기 20일</th><th class="hm">강도<br><span class="dim small">20일</span></th></tr></thead><tbody>
+    ${rows.map(x => { const t = x.f20 + x.i20; return `<tr onclick="krStock('${x.code}')"><td class="l name"><b>${esc(x.name)}</b>${x.both >= 2 ? ` <span class="tag" style="color:var(--up);border-color:var(--up)">동반 ${x.both}일</span>` : ''}<small>${x.mcap ? capTxt({mcap: x.mcap, market: 'KR'}) + ' · ' : ''}${x.code}<span class="hm"> · ${esc(x.ex || '')}</span></small></td>
+      <td class="num">${price(x.price, 'KR')}<br><span class="small ${cls(x.chg1d)}">${pct(x.chg1d)}</span></td>
+      <td class="num hm">${f2(x.per, 1)}<br><span class="small">${f2(x.pbr, 2)}</span></td>
+      <td class="num"><b>${eokN(x.f20)}</b><br><span class="small">${eokN(x.f5)} · ${eokN(x.f1)}</span></td><td class="num"><b>${eokN(x.i20)}</b><br><span class="small">${eokN(x.i5)} · ${eokN(x.i1)}</span></td>
+      <td class="num" style="min-width:84px"><b>${eokN(t)}</b><br>${bar(Math.abs(t) / mx * 100, t >= 0 ? 'var(--up)' : 'var(--down)')}</td>
+      <td class="num hm">${isNum(x.int20) ? (x.int20 * 100).toFixed(1) + '%' : '-'}</td></tr>`; }).join('')}</tbody></table></div>
+    <div class="small dim">강도 = 외+기 20일 순매수금액 ÷ 20일 거래대금 · 동반 = 외국인·기관이 함께 순매수한 연속일 · 종목을 누르면 개요·차트·매출 추이·일별 수급.</div>`);
+}
+async function krStock(code) {
+  const KM = D.sum?.kr_market || {}, b = (KM.secs || []).find(x => x.sector === KS.sec) || (KM.secs || []).find(x => x.stocks.some(s => s.code === code));
+  const x = (b?.stocks || []).find(s => s.code === code) || {};
+  if (!D.krco) D.krco = await fetch('data/kr_company.json').then(r => r.ok ? r.json() : {}).catch(() => ({}));
+  const co = D.krco[code] || {};
+  const back = b ? `<button class="icon-btn" style="font-size:12px" onclick="krSector(${esc(JSON.stringify(b.sector))})">‹ ${esc(b.sector)}</button> ` : '';
+  const ov = co.ceo || co.est ? `<div class="kv small">${[['대표', esc(co.ceo)], ['설립일', esc(co.est)], ['결산월', co.acc_mt ? esc(co.acc_mt) + '월' : ''], ['시장', esc(co.cls || x.ex || '')],
+      ['업종(KSIC)', esc((co.ksic || '') + (co.induty ? ' · ' + co.induty : ''))], ['영문명', esc(co.eng)], ['주소', esc(co.adres)],
+      ['홈페이지', co.hm ? `<a href="${esc(co.hm)}" target="_blank" rel="noopener">${esc(co.hm.replace(/^https?:\/\//, ''))}</a>` : ''],
+      ['공시', co.corp ? `<a href="https://dart.fss.or.kr/dsab007/main.do?autoSearch=Y&textCrpCik=${esc(co.corp)}" target="_blank" rel="noopener">DART 공시 목록</a>` : '']]
+      .filter(([, v]) => v).map(([k, v]) => `<div style="display:grid;grid-template-columns:84px 1fr;gap:6px;padding:3px 0;border-top:1px solid var(--line)"><span class="muted">${k}</span><span>${v}</span></div>`).join('')}</div>`
+    : '<div class="small dim">DART 기업개황 수집 전 (다음 실행부터 표시)</div>';
+  openModal(`<h3 style="font-size:18px">${back}${esc(x.name || code)} <span class="muted small">${code} · ${esc(x.ex || '')}${b ? ' · ' + esc(b.sector) : ''}</span> <button class="icon-btn" style="font-size:12px" onclick="printReport('KR','${code}')">🖨 PDF 리포트</button></h3>
+    <div class="plan"><div><small>현재가</small><b>${price(x.price, 'KR')}</b><small class="${cls(x.chg1d)}">${pct(x.chg1d)}</small></div>
+      <div><small>시가총액</small><b>${x.mcap ? capTxt({mcap: x.mcap, market: 'KR'}) : '-'}</b></div><div><small>PER</small><b>${f2(x.per, 1)}</b></div><div><small>PBR</small><b>${f2(x.pbr, 2)}</b></div>
+      <div><small>외인 보유율</small><b>${isNum(x.fr) ? x.fr.toFixed(2) + '%' : '-'}</b><small>20일 <span class="${cls(x.fr_chg20)}">${isNum(x.fr_chg20) ? sgn(x.fr_chg20, 2) + '%p' : '-'}</span></small></div></div>
+    <div class="plan"><div><small>외국인 순매수 5일</small><b>${eokN(x.f5)}억</b><small>20일 ${eokN(x.f20)}억 · 당일 ${eokN(x.f1)}억</small></div>
+      <div><small>기관 순매수 5일</small><b>${eokN(x.i5)}억</b><small>20일 ${eokN(x.i20)}억 · 당일 ${eokN(x.i1)}억</small></div>
+      <div><small>외+기 20일 · 강도</small><b>${eokN((x.f20 || 0) + (x.i20 || 0))}억</b><small>거래대금 대비 ${isNum(x.int20) ? (x.int20 * 100).toFixed(1) + '%' : '-'}${x.both ? ' · 동반 ' + x.both + '일' : ''}</small></div>
+      ${[x.pen20, x.tru20, x.pe20].some(isNum) ? `<div><small>기관 세부 20일</small><b class="small" style="font-size:13px">연기금 ${eokN(x.pen20)} · 투신 ${eokN(x.tru20)} · 사모 ${eokN(x.pe20)}</b></div>` : ''}</div>
+    <div class="legend"><span><i style="background:#f5b021"></i>MA5</span><span><i style="background:#ff7ab6"></i>MA10</span><span><i style="background:#20d3c2"></i>MA20</span><span><i style="background:#7c9cff"></i>MA60</span><span><i style="background:#a78bfa"></i>MA120</span><span><i style="background:#8b94a7"></i>매물대(POC)</span></div>
+    <div id="kc" class="chart"></div>
+    <div class="grid g2" style="margin-top:12px;align-items:start">
+      <div class="card"><h3>종목 개요 <span class="small muted">DART 기업개황</span></h3>${ov}</div>
+      <div class="card"><h3>매출액 추이 <span class="small muted">DART · 억원</span></h3><div id="krev"><div class="small dim">불러오는 중…</div></div></div></div>
+    <div class="card" style="margin-top:12px"><h3>일별 순매수 금액 <span class="small muted">최근 20거래일 · 억원</span></h3><div id="kflow"><div class="small dim">불러오는 중…</div></div></div>
+    <div style="margin-top:10px;display:flex;gap:8px;flex-wrap:wrap"><button class="icon-btn" onclick="closeModal();detail('flow','KR','${code}')">수급·매매계획 상세 →</button><button class="icon-btn" onclick="closeModal();comDetail('KR','${code}')">AI 위원회·재무 스냅샷 →</button></div>`, async () => {
+    const [j, cm] = await Promise.all([fetch(`data/charts/KR_${code}.json`).then(r => r.ok ? r.json() : null).catch(() => null),
+      fetch(`data/committee/KR_${code}.json`).then(r => r.ok ? r.json() : null).catch(() => null)]);
+    if (j) stockChart($('#kc'), j, 'KR', {}); else $('#kc').innerHTML = '<div class="empty">차트 데이터 없음</div>';
+    // 매출 추이: 분기(최근 8개) 막대 + 연간·TTM 표
+    const q = (cm?.quarters || []).filter(r => isNum(r.revenue)).slice().reverse(), yr = (cm?.periods || []).filter(p => isNum(p.revenue));
+    const ok = v => v == null ? '-' : Math.round(v / 1e8).toLocaleString('ko-KR');
+    const qmx = Math.max(1, ...q.map(r => Math.abs(r.revenue)));
+    $('#krev').innerHTML = (q.length ? `<div class="small muted" style="margin-bottom:4px">분기 매출 (영업이익률)</div>${q.map(r => `<div class="comp" style="grid-template-columns:62px 1fr 74px 60px"><span class="small">${esc(r.q)}</span><span>${bar(r.revenue / qmx * 100, 'var(--accent)')}</span><b class="num small">${ok(r.revenue)}</b><span class="num small ${cls(r.revenue_yoy)}">${isNum(r.revenue_yoy) ? pct(r.revenue_yoy, 0) : ''}</span></div>`).join('')}
+        <div class="small dim">오른쪽 % = 전년 동기 대비 · 영업이익률 ${q.slice(-1).map(r => isNum(r.op_margin) ? (r.op_margin * 100).toFixed(1) + '%' : '-')[0]} (최근 분기)</div>` : '')
+      + (yr.length ? `<div class="tablewrap" style="margin-top:8px"><table><thead><tr><th class="l">기간</th><th>매출</th><th>성장</th><th>영업이익률</th><th>ROE</th></tr></thead><tbody>${yr.map(p => `<tr><td class="l">${esc(p.period)}</td><td class="num">${ok(p.revenue)}</td><td class="num ${cls(p.rev_growth)}">${pct(p.rev_growth)}</td><td class="num">${isNum(p.op_margin) ? (p.op_margin * 100).toFixed(1) + '%' : '-'}</td><td class="num">${isNum(p.roe) ? (p.roe * 100).toFixed(1) + '%' : '-'}</td></tr>`).join('')}</tbody></table></div>` : '')
+      || '<div class="small dim">DART 재무 수집 전 (매 실행마다 일부 종목씩 채워집니다)</div>';
+    // 일별 수급 금액 (금액이 없으면 수량 × 종가로 근사)
+    const F = (j?.flows || []).slice(-20), cl = Object.fromEntries((j?.bars || []).map(b => [b[0], b[4]]));
+    const am = (f, ia, iq) => isNum(f[ia]) ? f[ia] : isNum(f[iq]) && cl[f[0]] ? f[iq] * cl[f[0]] : null;
+    $('#kflow').innerHTML = F.length ? `<div class="tablewrap" style="max-height:300px;overflow:auto"><table><thead><tr><th class="l">날짜</th><th>종가</th><th>외국인</th><th>기관</th><th class="hm">연기금</th><th class="hm">투신</th><th class="hm">사모</th><th>외인보유율</th></tr></thead><tbody>
+      ${F.slice().reverse().map(f => `<tr><td class="l">${f[0]}</td><td class="num">${price(cl[f[0]], 'KR')}</td><td class="num">${eokN(am(f, 4, 1))}</td><td class="num">${eokN(am(f, 5, 2))}</td><td class="num hm">${eokN(f[6])}</td><td class="num hm">${eokN(f[7])}</td><td class="num hm">${eokN(f[8])}</td><td class="num">${isNum(f[3]) ? f[3].toFixed(2) + '%' : '-'}</td></tr>`).join('')}</tbody></table></div>
+      ${F.some(f => !isNum(f[4])) ? '<div class="small dim">금액 칸이 비는 날은 순매수량 × 종가로 근사</div>' : ''}` : '<div class="small dim">수급 자료 없음</div>';
   });
 }
 
@@ -573,13 +657,15 @@ function flowsHtml() {
         <div class="small dim">MMF·채권형은 순자산 변화 ≈ 자금 유출입, 주식형은 주가 변동(평가손익)이 섞여 있음 · 기준 ${esc(K.funds.asof)}</div>` : ''}</div></div>
       <div class="small dim">예탁금 = 주식 매수 대기자금(개인), 신용융자 = 빚투 규모(결제일 기준이라 실제보다 이틀 늦음), RP 매도잔고 = 증권사 단기 현금성 운용.${(K.errors || []).length ? ' · ' + K.errors.map(esc).join(' · ') : ''}</div></div>` : (K.errors?.length ? `<div class="note small">국내 자금(금투협) 수집 실패: ${K.errors.map(esc).join(' · ')}</div>` : '');
   const KM = S.kr_market || {}, ek = v => isNum(v) ? `<span class="${cls(v)}">${v > 0 ? '+' : ''}${Math.round(v / 1e8).toLocaleString('ko-KR')}억</span>` : '-';
-  const secT = (xs, t) => xs?.length ? `<div><b class="small">${t}</b>${xs.map(b => `<div class="comp" style="grid-template-columns:1fr 90px 90px"><span>${esc(b.sector)} <span class="dim small">${b.n}종목</span></span><span class="num small">외 ${ek(b.f20)}</span><span class="num small">기 ${ek(b.i20)}</span></div>`).join('')}</div>` : '';
+  const secOf = n => typeof n === 'string' ? (KM.secs || []).find(b => b.sector === n) : n;
+  const secT = (xs, t) => xs?.length ? `<div><b class="small">${t}</b>${xs.map(secOf).filter(Boolean).map(b => `<div class="comp click" style="grid-template-columns:1fr 90px 90px;cursor:pointer" onclick="krSector(${esc(JSON.stringify(b.sector))})" title="누르면 종목별 순매수 금액"><span>${esc(b.sector)} <span class="dim small">${b.n}종목 ›</span></span><span class="num small">외 ${ek(b.f20)}</span><span class="num small">기 ${ek(b.i20)}</span></div>`).join('')}</div>` : '';
   const krm = KM.n ? `<div class="card" style="margin-bottom:12px"><h3><span class="mk kr">KR</span> 외국인·기관 수급 (시장 합산) <span class="small muted">수급 탭 ${KM.n}종목 합산 · 20거래일</span></h3>
       <div class="plan"><div><small>외국인 순매수 5일 / 20일</small><b>${ek(KM.f5)}</b><small>20일 ${ek(KM.f20)}</small></div>
       <div><small>기관 순매수 5일 / 20일</small><b>${ek(KM.i5)}</b><small>20일 ${ek(KM.i20)}</small></div>
       <div><small>외국인 보유율 (시총 가중)</small><b>${isNum(KM.fr_now) ? KM.fr_now.toFixed(2) + '%' : '-'}</b><small>20일 <span class="${cls(KM.fr_chg20)}">${isNum(KM.fr_chg20) ? sgn(KM.fr_chg20, 2) + '%p' : '-'}</span></small></div></div>
       <div class="grid g2">${secT(KM.sec_in, '돈이 들어간 업종 (외국인+기관 20일)')}${secT(KM.sec_out, '돈이 빠진 업종')}</div>
-      <div class="small dim">유니버스 종목만 합산한 값이라 시장 전체 공식 집계와 다를 수 있습니다. 보유율은 현재 시총을 가중치로 고정해 20일 전과 비교.</div></div>` : '';
+      ${(KM.secs || []).length ? `<div style="margin-top:8px"><button class="icon-btn" style="font-size:12px" onclick="krSector('')">전체 업종 보기 (${KM.secs.length}개) ›</button></div>` : ''}
+      <div class="small dim">업종을 누르면 종목별 외국인·기관 순매수 금액(5일·20일)과 종목 상세(개요·차트·매출 추이). 유니버스 종목만 합산한 값이라 시장 전체 공식 집계와 다를 수 있습니다. 보유율은 현재 시총을 가중치로 고정해 20일 전과 비교.</div></div>` : '';
   const h = `<div class="note small" style="margin-bottom:10px">돈이 <b>주식 → 현금성(대기)</b>으로 빠지면 재진입 여력이지만, <b>주식 → 금·채권·이머징·인프라 등 다른 시장</b>으로 빠지면 주식에는 비우호입니다. ${esc(F.notes || '')} 생성 ${esc(S.generated || '')}</div>
     ${sig ? `<div class="g22" style="margin-bottom:12px">${sig}</div>` : ''}
     ${kr}${krm}
