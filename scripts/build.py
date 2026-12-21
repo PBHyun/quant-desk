@@ -1,5 +1,6 @@
 """Quant Desk 빌드: 수집 → 지표 → 전략 점수 → docs/data/*.json 생성.
 실행: python scripts/build.py   (오프라인 테스트: QD_OFFLINE=1 python scripts/build.py)"""
+import datetime
 import logging
 import os
 import re
@@ -1054,6 +1055,30 @@ def build():
     pbx = safe(lambda: pb_export.build(now_kst().strftime("%Y-%m-%d %H:%M"), out, com_rows, sect), None, "PB 내보내기")
     if pbx:
         write_json(os.path.join(C.STATE_DIR, "pb_export.json"), pbx)
+    # 아침 알림에 PB 터미널 신호 한 줄: AI 위원회 '매수' 종목 수·상위 3, 그중 7일 안 실적 발표
+    bp = os.path.join(C.STATE_DIR, "brief.json")
+    br = read_json(bp, None) if os.path.exists(bp) else None
+    if br and com_rows:
+        today = now_kst().date()
+        buy = sorted([r for r in com_rows if (r.get("verdict") or {}).get("entry") == "매수"],
+                     key=lambda r: -((r.get("verdict") or {}).get("entry_score") or 0))
+        earn = {}
+        for k in ("trend", "value"):
+            for r in out.get(k, []):
+                if r.get("earnings"):
+                    earn[(r["market"], r["code"])] = str(r["earnings"])[:10]
+        soon = []
+        for r in buy:
+            e = earn.get((r["market"], r["code"]))
+            try:
+                if e and 0 <= (datetime.date.fromisoformat(e) - today).days <= 7:
+                    soon.append(f"{r['name']}({e[5:]})")
+            except ValueError:
+                pass
+        br["pb"] = {"buy_kr": sum(r["market"] == "KR" for r in buy), "buy_us": sum(r["market"] == "US" for r in buy),
+                    "top": [f"{r['name']}" for r in buy[:3]], "earn_soon": soon[:5]}
+        write_json(bp, br)
+        write_json(os.path.join(C.DATA_DIR, "brief.json"), br)
 
     # ---------- 차트 데이터 ----------
     need = {(c["market"], c["code"]) for c in ctxs}  # AI 위원회가 전 종목을 다루므로 전체 차트 생성
