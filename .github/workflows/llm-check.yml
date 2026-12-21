@@ -1,0 +1,29 @@
+name: llm-check
+# Claude API 키 점검용 (수동 실행). 호출 1번, 결과·오류 메시지만 출력. 키 값은 출력하지 않음.
+on:
+  workflow_dispatch:
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Call Claude API once
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          QD_LLM_MODEL: ${{ vars.QD_LLM_MODEL }}
+        run: |
+          python3 - <<'PY'
+          import json, os, urllib.request, urllib.error
+          key = os.environ.get("ANTHROPIC_API_KEY", "")
+          print("키 길이:", len(key), "| 앞부분:", key[:7] + "…" if key else "(없음)")
+          model = os.environ.get("QD_LLM_MODEL") or "claude-haiku-5-5"
+          req = urllib.request.Request("https://api.anthropic.com/v1/messages",
+              data=json.dumps({"model": model, "max_tokens": 20, "messages": [{"role": "user", "content": "OK 한 단어로 답해"}]}).encode(),
+              headers={"x-api-key": key, "anthropic-version": "2023-06-01", "content-type": "application/json"})
+          try:
+              r = json.load(urllib.request.urlopen(req, timeout=60))
+              print("성공 · 모델", model, "· 응답:", "".join(b.get("text", "") for b in r.get("content", [])))
+          except urllib.error.HTTPError as e:
+              body = e.read().decode()[:500]
+              print("실패 HTTP", e.code, "· 모델", model, "·", body)
+          PY

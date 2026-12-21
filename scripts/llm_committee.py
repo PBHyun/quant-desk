@@ -50,7 +50,10 @@ def run(rows: list[dict], fin: dict) -> int:
     cache = read_json(CACHE, {}) or {}
     s = session()
     calls = 0
+    dead = False
     for r in rows[:MAX_STOCKS]:
+        if dead:
+            break
         periods = fin.get((r["market"], r["code"]))
         if not periods or len(periods) < 4:
             continue
@@ -64,6 +67,11 @@ def run(rows: list[dict], fin: dict) -> int:
                         "x-api-key": key, "anthropic-version": "2023-06-01", "content-type": "application/json"},
                         json={"model": MODEL, "max_tokens": 400, "system": PERSONA[a] + RULES,
                               "messages": [{"role": "user", "content": snap}]}).json()
+                    if resp.get("type") == "error" or "error" in resp:
+                        err = resp.get("error") or {}
+                        log.warning("LLM API 오류 → 이번 실행 위원회 AI 중단: %s %s", err.get("type"), str(err.get("message"))[:200])
+                        dead = True
+                        break
                     txt = "".join(b.get("text", "") for b in resp.get("content", []))
                     res = json.loads(re.search(r"\{.*\}", txt, re.S).group(0))
                     assert res["signal"] in SIGN and 0 <= float(res["confidence"]) <= 100
