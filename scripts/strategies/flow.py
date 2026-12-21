@@ -118,11 +118,15 @@ def status_kr(ctx: dict) -> dict | None:
     if fl is None or len(fl) < 5 or len(df) < 25:
         return None
     fl = fl.reindex(df.index)
-    c = df["close"]
     fo, ins = fl["foreign"], fl["inst"]
     has = fo.notna() & ins.notna()
+    if not bool(has.iloc[-1]) and len(has) > 1 and bool(has.iloc[-2]):
+        # 장중 수동 실행: 오늘 일봉은 있는데 오늘 수급은 장 마감 후 나옴 → 수급이 있는 마지막 날 기준으로 계산
+        df, fl = df.iloc[:-1], fl.iloc[:-1]
+        fo, ins, has = fo.iloc[:-1], ins.iloc[:-1], has.iloc[:-1]
     if not bool(has.iloc[-1]):
         return None
+    c = df["close"]
     fv, iv = _amt(fl, "foreign_amt", fo, c), _amt(fl, "inst_amt", ins, c)
     tv20 = float((c * df["volume"]).rolling(20).mean().iloc[-1])
     if not tv20 or tv20 != tv20:
