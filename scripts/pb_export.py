@@ -52,6 +52,14 @@ def build(asof: str, out: dict, com_rows: list, sect: dict | None) -> dict:
                 s = stocks.setdefault(code_key, {"name": x.get("name")})
                 s["sector"] = {"big": x.get("big"), "ind": x.get("ind"), "r20": _n(x.get("r20")), "off_hi": _n(x.get("off_hi")),
                                "tv_chg": _n(x.get("tv_chg"))}
+        import os
+        import config as C
+        from util import read_json
+        lst = ((read_json(os.path.join(C.STATE_DIR, "kr_listing.json"), {}) or {}).get("items")) or {}
+        def _kq(codes):
+            ms = [(lst.get(c) or {}).get("market") for c in codes or []]
+            ms = [m for m in ms if m]
+            return round(sum(m == "KOSDAQ" for m in ms) / len(ms), 2) if ms else None
         for mk, M in (sect.get("markets") or {}).items():
             levels = {}
             for L in M.get("levels", []):
@@ -60,7 +68,8 @@ def build(asof: str, out: dict, com_rows: list, sect: dict | None) -> dict:
                 levels[L["key"]] = [{"name": g.get("name"), "label": g.get("label"), "n": g.get("n"), "r5": _n(g.get("r5")),
                                      "r20": _n(g.get("r20")), "r60": _n(g.get("r60")), "up20": _n(g.get("up20")),
                                      "f20": _n(g.get("f20"), 0), "i20": _n(g.get("i20"), 0),
-                                     "top": [c for c in (g.get("codes") or [])[:5]]} for g in L.get("groups", [])]
+                                     "top": [c for c in (g.get("codes") or [])[:5]],
+                                     "kosdaq_share": _kq(g.get("codes")) if mk == "KR" else None} for g in L.get("groups", [])]
             sectors[mk] = levels
     return {"asof": asof, "src": "Quant Desk (https://pbhyun.github.io/quant-desk/)",
             "note": "규칙 기반 계산·투자 권유 아님. trend/value: 0~100 매수·매도 점수와 신호, committee: 신규 진입(매수/관망/회피)·보유(보유/매도)",
