@@ -3,6 +3,8 @@ Gmail 예: SMTP_USER=내주소@gmail.com, SMTP_PASS=앱 비밀번호(2단계 인
 네이버 메일: SMTP_HOST=smtp.naver.com (메일 설정에서 SMTP 사용 켜기)."""
 import json
 import os
+import re
+from datetime import timedelta
 import smtplib
 import ssl
 from email.mime.text import MIMEText
@@ -11,6 +13,51 @@ import config as C
 from util import log, now_kst
 
 LOG = os.path.join(C.STATE_DIR, "alerts.jsonl")
+SENT = os.path.join(C.STATE_DIR, "alert_sent.json")
+
+
+def dedup(alerts: list[dict], today: str | None = None, daily_max: int | None = None) -> list[dict]:
+    """(12/21 PanWatch 방식) 같은 알림은 하루 한 번만 + 하루 상한.
+    줄마다 keys(없으면 줄 글 자체)로 오늘 이미 보냈는지 확인하고, 하루 daily_max 줄을 넘으면 '외 N건'으로 묶는다.
+    정기 실행이 하루 2번(07:20·18:20)이라 같은 상태 변화가 아침·저녁 두 번 오지 않게 막는 용도."""
+    if not alerts:
+        return []
+    from util import read_json, write_json
+    today = today or now_kst().strftime("%Y-%m-%d")
+    cap = C.SECTOR_ALERT.get("daily_max") if daily_max is None else daily_max
+    st = read_json(SENT, {}) or {}
+    st = {d: v for d, v in st.items() if d >= (now_kst() - timedelta(days=3)).strftime("%Y-%m-%d") or d == today}
+    sent = st.setdefault(today, {})
+    used = sum(1 for k in sent if not k.startswith("_"))
+    out, skipped, capped = [], 0, 0
+    for a in alerts:
+        ks = a.get("keys") or [None] * len(a["lines"])
+        keep_l, keep_k = [], []
+        for ln, k in zip(a["lines"], ks):
+            key = k or f"{a.get('kind', '')}|{ln}"
+            if key in sent:
+                skipped += 1
+                continue
+            if cap and used >= cap:
+                capped += 1
+                continue
+            sent[key] = 1
+            used += 1
+            keep_l.append(ln)
+            keep_k.append(key)
+        if keep_l:
+            n = len(keep_l)
+            title = a["title"]
+            if n != len(a["lines"]):
+                title = re.sub(r"\d+(개|건)", lambda m: f"{n}{m.group(1)}", title, count=1)
+            out.append({**a, "title": title, "lines": keep_l, "keys": keep_k})
+    if capped and out:
+        out[-1]["lines"].append(f"외 {capped}건은 하루 알림 상한({cap}줄)으로 생략 — 대시보드 섹터 탭에서 확인")
+    sent["_capped"] = sent.get("_capped", 0) + capped
+    write_json(SENT, st)
+    if skipped or capped:
+        log.info("알림 중복 방지: 오늘 이미 보낸 %d줄 생략, 상한 초과 %d줄 생략", skipped, capped)
+    return out
 
 
 def record(alerts: list[dict]) -> list[dict]:

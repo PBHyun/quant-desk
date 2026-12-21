@@ -255,6 +255,10 @@ def _stock_row(c: dict, d: dict) -> dict:
         if len(tv) >= 20 and tv.mean() > 0:
             r["tv20"] = _f(tv.mean(), 0)                       # 20일 평균 거래대금
             r["tv_chg"] = _f(tv.tail(5).mean() / tv.mean() - 1)  # 거래대금 증가율: 최근 5일 평균 ÷ 20일 평균 − 1
+        vo = df["volume"].astype(float).tail(20)
+        if len(vo) >= 20 and vo.mean() > 0:
+            r["v20"] = _f(vo.mean(), 0)                        # 20일 평균 거래량 (주)
+            r["vol_chg"] = _f(vo.tail(5).mean() / vo.mean() - 1)   # 거래량 증가율: 최근 5일 평균 ÷ 20일 평균 − 1
     f = c.get("fund") or {}
     r["mcap"] = _f(f.get("mcap"), 0)
     r["per"], r["pbr"] = _f(f.get("per"), 2), _f(f.get("pbr"), 2)
@@ -553,6 +557,8 @@ def build(ctxs: list[dict], d: dict, kr_ind: dict | None) -> dict:
                 st["near_hi"] = _f(np.mean([(x.get("off_hi") if x.get("off_hi") is not None else -1) >= -0.05 for x in rs]), 3)  # 52주 고점 5% 이내
                 tvs = [(x.get("tv20") or 0, x.get("tv_chg")) for x in rs if x.get("tv_chg") is not None]
                 st["tv_chg"] = _f(sum(a * (1 + b) for a, b in tvs) / sum(a for a, _ in tvs) - 1) if tvs and sum(a for a, _ in tvs) else None
+                vos = [(x.get("v20") or 0, x.get("vol_chg")) for x in rs if x.get("vol_chg") is not None]
+                st["vol_chg"] = _f(sum(a * (1 + b) for a, b in vos) / sum(a for a, _ in vos) - 1) if vos and sum(a for a, _ in vos) else None
                 st["opm"] = _med([x.get("opm") for x in rs])
                 st["revg"] = _med([x.get("revg") for x in rs])
                 st["roe"] = _med([x.get("roe") for x in rs])
@@ -638,53 +644,106 @@ def _src(mk, key, kr_ind):
 
 LABEL_STATE = os.path.join(C.STATE_DIR, "sector_labels.json")
 ALERT_ON = ("신규 부상", "반짝 후 이탈")
-ALERT_QUIET_DAYS = 14        # 같은 업종·같은 상태는 14일 안에 다시 알리지 않음 (월중 순위가 오락가락할 때 반복 방지)
+TOP5 = "3개월 연속 5위 안"
 
 
-def label_alerts(out: dict, mode: str | None) -> list[dict]:
-    """소분류·테마의 상태가 '신규 부상' / '반짝 후 이탈'로 바뀌면 알림 (평일 08시 알림·메일과 같은 경로)."""
+def vol_gate(g: dict, rule: dict | None = None) -> tuple[bool, str]:
+    """거래대금·거래량 조건 묶음 (PanWatch 방식 AND/OR). → (통과 여부, 설명 글)"""
+    rule = rule or C.SECTOR_ALERT
+    tv, vo = g.get("tv_chg"), g.get("vol_chg")
+    conds = []
+    if rule.get("tv_chg_min") is not None:
+        conds.append(("거래대금", tv, rule["tv_chg_min"]))
+    if rule.get("vol_chg_min") is not None:
+        conds.append(("거래량", vo, rule["vol_chg_min"]))
+    if not conds:
+        return True, ""
+    oks = [v is not None and v >= th for _, v, th in conds]
+    join = str(rule.get("join") or "OR").upper()
+    ok = all(oks) if join == "AND" else any(oks)
+    txt = " · ".join(f"{nm} {_pp(v, 0)}{'✓' if o else ''}" for (nm, v, _), o in zip(conds, oks))
+    need = " · ".join(f"{nm} +{th * 100:.0f}%" for nm, _, th in conds)
+    how = "" if len(conds) == 1 else (" 둘 다" if join == "AND" else " 중 하나 이상")
+    return ok, f"{txt} (조건: {need}{how} {'충족' if ok else '미달'})"
+
+
+def label_alerts(out: dict, mode: str | None, today: str | None = None) -> list[dict]:
+    """소분류·테마의 상태가 '신규 부상' / '반짝 후 이탈'로 바뀌거나 '5위 안 3개월 연속'이 되면 알림 (평일 08시 알림·메일과 같은 경로).
+    (12/21 PanWatch 방식) 상승 쪽 알림(SECTOR_ALERT['gate'])은 거래대금·거래량 조건 묶음을 통과해야 보냄.
+    상태가 바뀐 날 조건이 안 맞으면 wait_days 동안 기다렸다가 조건이 맞는 날 보냄. 같은 업종·같은 상태는 cooldown_days 안에 다시 안 보냄."""
+    R = C.SECTOR_ALERT
     prev = read_json(LABEL_STATE, {}) or {}
-    today = now_kst().strftime("%Y-%m-%d")
-    cur, lines = {}, {lb: [] for lb in ALERT_ON + ("3개월 연속 5위 안",)}
+    pl = prev.get("labels") or {}
+    today = today or now_kst().strftime("%Y-%m-%d")
+    days = lambda a, b: (pd.Timestamp(a) - pd.Timestamp(b)).days
+    cur, lines, keys = {}, {lb: [] for lb in ALERT_ON + (TOP5,)}, {lb: [] for lb in ALERT_ON + (TOP5,)}
+    held = 0
     for mk, M in out["markets"].items():
         for lv in M["levels"]:
             if lv["key"] == "big":
                 continue
             for g in lv["groups"]:
                 k = f"{mk}|{lv['key']}|{g['name']}"
-                old = (prev.get("labels") or {}).get(k, {})
-                rec = {"label": g.get("label", ""), "alerted": old.get("alerted", {})}
-                lb = rec["label"]
-                if lb in ALERT_ON and old.get("label") != lb and k in (prev.get("labels") or {}):   # 새로 생긴 업종·테마는 첫 회 기준만 저장
-                    last = rec["alerted"].get(lb)
-                    if not last or (pd.Timestamp(today) - pd.Timestamp(last)).days >= ALERT_QUIET_DAYS:
-                        rec["alerted"][lb] = today
-                        tag = ("KR" if mk == "KR" else "US") + (" 테마" if lv["key"] == "theme" else "")
-                        lines[lb].append(f"[{tag}] {g['name']} · 20일 {_pp(g.get('r20'))} · 연초 {_pp(g.get('ytd'))} · "
-                                         f"상위권 {g.get('topq12')}/{g.get('n12')}개월 (이전 상태: {old.get('label') or '없음'})")
-                t5, t5_old = g.get("top5", 0), old.get("top5", 0)
-                rec["top5"] = t5
-                if t5 >= 3 and t5_old < 3 and k in (prev.get("labels") or {}):
-                    last = rec["alerted"].get("top5")
-                    if not last or (pd.Timestamp(today) - pd.Timestamp(last)).days >= ALERT_QUIET_DAYS:
-                        rec["alerted"]["top5"] = today
-                        tag = ("KR" if mk == "KR" else "US") + (" 테마" if lv["key"] == "theme" else "")
+                old = pl.get(k, {})
+                known = k in pl                      # 새로 생긴 업종·테마는 첫 회 기준만 저장
+                lb = g.get("label", "")
+                t5 = g.get("top5", 0)
+                rec = {"label": lb, "top5": t5, "alerted": dict(old.get("alerted", {})), "since": {}, "from": {}}
+                osince = old.get("since", {})
+                tag = ("KR" if mk == "KR" else "US") + (" 테마" if lv["key"] == "theme" else "")
+                gate_ok, gate_txt = vol_gate(g, R)
+                events = []
+                if lb in ALERT_ON:
+                    since = today if (known and old.get("label") != lb) else osince.get(lb)
+                    if since:
+                        rec["since"][lb] = since
+                        rec["from"][lb] = (old.get("label") or "없음") if since == today else (old.get("from") or {}).get(lb, "없음")
+                        events.append((lb, since))
+                if t5 >= 3:
+                    since = today if (known and old.get("top5", 0) < 3) else osince.get("top5")
+                    if since:
+                        rec["since"]["top5"] = since
+                        events.append((TOP5, since))
+                for ev, since in events:
+                    ak = "top5" if ev == TOP5 else ev
+                    last = rec["alerted"].get(ak)
+                    if last and last >= since:
+                        continue                         # 이번 상태 변화는 이미 알림
+                    if last and days(today, last) < R["cooldown_days"]:
+                        continue
+                    if days(today, since) > R["wait_days"]:
+                        continue                         # 기다리는 기간이 지남 — 이번 변화는 알리지 않음
+                    if ev in R["gate"] and not gate_ok:
+                        held += 1
+                        continue                         # 거래 조건 미달 → 다음 실행에 다시 확인
+                    rec["alerted"][ak] = today
+                    wait = f" · 상태 변화 {days(today, since)}일 뒤 조건 충족" if since != today else ""
+                    if ev == TOP5:
                         ps = " → ".join(f"{int(m[5:])}월 {p}위" for m, p in sorted(g.get("pos", {}).items())[-t5:])
-                        lines["3개월 연속 5위 안"].append(f"[{tag}] {g['name']} · {ps} · 20일 {_pp(g.get('r20'))}")
+                        txt = f"[{tag}] {g['name']} · {ps} · 20일 {_pp(g.get('r20'))}"
+                    else:
+                        txt = (f"[{tag}] {g['name']} · 20일 {_pp(g.get('r20'))} · 연초 {_pp(g.get('ytd'))} · "
+                               f"상위권 {g.get('topq12')}/{g.get('n12')}개월 (이전 상태: {rec['from'].get(ev, '없음')})")
+                    if ev in R["gate"]:
+                        txt += f" · {gate_txt}{wait}"
+                    lines[ev].append(txt)
+                    keys[ev].append(f"sector|{k}|{ev}")
                 cur[k] = rec
     write_json(LABEL_STATE, {"date": today, "labels": cur})
+    if held:
+        log.info("섹터 알림: 거래대금·거래량 조건 미달로 보류 %d건 (최대 %d일 기다림)", held, R["wait_days"])
     if mode != "LIVE":
         return []
     al = []
     for lb, ls in lines.items():
         if ls:
             al.append({"ts": today, "kind": "sector", "level": "warn" if lb == "반짝 후 이탈" else "info",
-                       "title": f"[섹터] {lb} {len(ls)}개 업종", "lines": ls})
+                       "title": f"[섹터] {lb} {len(ls)}개 업종", "lines": ls, "keys": keys[lb]})
     return al
 
 
-def _pp(v):
-    return "-" if v is None else f"{v * 100:+.1f}%"
+def _pp(v, nd=1):
+    return "-" if v is None else f"{v * 100:+.{nd}f}%"
 
 
 LEAD = ("주도 지속", "신규 부상")

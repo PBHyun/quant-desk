@@ -304,3 +304,19 @@ S&P500(위키) + 나스닥100(위키 → Nasdaq 목록 대체) 외에, Nasdaq �
 - 설치: `tools/ici-uploader` 폴더를 PC에 받아 `install.bat` 더블클릭 → GitHub 세분화 토큰(이 저장소만, Contents 읽기·쓰기) 붙여넣기 → 작업 스케줄러 '매일 10:00(꺼져 있었으면 켜진 뒤)' 등록 + 1회 실행. 토큰은 `%USERPROFILE%\.quantdesk\github_token.txt`에만 저장(저장소에 올리지 않음). 수동 실행은 `run_now.bat`, 기록은 `%USERPROFILE%\.quantdesk\ici_upload.log`.
 - ICI 표는 날짜가 첫 행에 있어 기존 파서가 한 번도 읽지 못했음 → 첫 행을 머리줄로 올리도록 수정.
 - **OFR 전체 MMF(월간)**: 미 재무부 금융조사국 `MMF-MMF_TOT-M`(SEC N-MFP 기반 월말 투자 합계, 키 불필요)을 MMF 카드에 함께 표시 — 주간 자료가 개인 MMF뿐일 때 기관 자금까지 보완.
+
+## 36. 알림 묶음·관심 종목 뉴스·거장 가중치 (12/21)
+
+공개 저장소 세 곳의 아이디어를 옮겼습니다 (코드는 가져오지 않고 방식만 참고).
+
+- **섹터 알림 조건 묶음·중복 방지** (TNT-Likely/PanWatch 방식) — `config.py` → `SECTOR_ALERT`
+  - '신규 부상'·'5위 안 3개월 연속' 알림은 업종 거래대금·거래량 증가율(최근 5일 평균 ÷ 20일 평균 − 1)이 기준(기본 +30%)을 넘을 때만 보냄. `join` 으로 둘 중 하나(OR)·둘 다(AND) 선택.
+  - 상태가 바뀐 날 조건이 안 맞으면 `wait_days`(10일) 동안 기다렸다가 맞는 날 보냄. '반짝 후 이탈'은 경고라 조건 없이 바로.
+  - 같은 알림은 하루 한 번(`state/alert_sent.json`), 같은 업종·상태는 `cooldown_days`(14일)에 한 번, 하루 `daily_max`(20줄)까지.
+- **관심 종목 뉴스 요약·체크리스트** (ZhuLinsen/daily_stock_analysis 방식, LLM 없이 규칙 기반) — `scripts/stock_news.py`, 섹터 탭·종목 상세
+  - 대상: `config/watchlist.txt` 직접 등록 + 오늘의 주도주 후보 + 추세·가치 매수 신호 상위 (국내 25·미국 15종목, `STOCK_NEWS`).
+  - 출처: 국내 DART 공시 목록 + 구글 뉴스 RSS, 미국 SEC EDGAR 제출 목록 + 구글 뉴스 RSS. 키 추가 필요 없음(DART 키·SEC User-Agent 기존 것 사용).
+  - 요약: 기사·공시 수, 제목·공시명 키워드로 호재/악재 표시(문맥 판단 아님), 평소 대비 기사 급증. 체크리스트: 추세·52주 고점·거래대금·외+기 수급(국내)·실적일·악재성 공시·기사 분위기.
+- **거장 의견 가중치** (BruceLanLan/augur 방식) — `strategies/committee.py` → `agent_weights`
+  - 최종 = 성적표 배수(기존) × 자료 충분도(체크리스트 중 값이 있는 비율) × 업종 적합도(`SECTOR_FIT`) × 실제 13F 근거(버핏=버크셔, 드러켄밀러=듀케인, 미국만) → 0.4~2배.
+  - 모의매매·목표 비중이 쓰는 확신(conv)에 반영됩니다. 끄려면 저장소 Variables 에 `QD_GURU_FIT=0` (그러면 기존처럼 성적표만). 국내 백테스트는 아직 성적표만 사용.

@@ -165,14 +165,15 @@ def build(themes: list[dict], names: dict, mode: str | None) -> dict:
     for k in newkw:
         k["days"] = sum(1 for d in kwlog if k["kw"] in kwlog[d])          # 최근 30일 중 등장한 날 수
     alerted = st.get("alerted", {})
-    alerts = []
+    alerts, akeys = [], []
     for x in out:
         if x["spike"] and alerted.get(x["name"]) != today:
             alerted[x["name"]] = today
             alerts.append(f"{x['name']} 기사 {x['n']}건 (7일 평균 {x['avg7']}) · {x['heads'][0]['title'][:60]}")
+            akeys.append(f"news|{x['name']}")
     write_json(STATE, {"days": days, "kw": kwlog, "alerted": alerted})
     out.sort(key=lambda x: (-x["spike"], -(x["n"] / max(x["avg7"] or 1, 1)), -x["n"]))
     log.info("뉴스 관심 섹터: 기사 %d · 테마 매칭 %d · 급증 %d · 새 키워드 %d%s", len(al), len(out), sum(x["spike"] for x in out),
              len(newkw), (" · 오류 " + "; ".join(errs[:3])) if errs else "")
     return {"asof": now_kst().strftime("%Y-%m-%d %H:%M"), "n_articles": len(al), "themes": out, "newkw": newkw, "errors": errs,
-            "_alerts": [{"ts": today, "kind": "sector", "level": "info", "title": f"[뉴스] 기사 급증 테마 {len(alerts)}개", "lines": alerts}] if alerts else []}
+            "_alerts": [{"ts": today, "kind": "sector", "level": "info", "title": f"[뉴스] 기사 급증 테마 {len(alerts)}개", "lines": alerts, "keys": akeys}] if alerts else []}
