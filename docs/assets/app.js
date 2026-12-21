@@ -554,7 +554,7 @@ async function stockView(mk, code) {
       <div><small>기관 순매수 5일</small><b>${eokN(x.i5)}억</b><small>20일 ${eokN(x.i20)}억 · 당일 ${eokN(x.i1)}억</small></div>
       <div><small>외+기 20일 · 강도</small><b>${eokN((x.f20 || 0) + (x.i20 || 0))}억</b><small>거래대금 대비 ${isNum(x.int20) ? (x.int20 * 100).toFixed(1) + '%' : '-'}${x.both ? ' · 동반 ' + x.both + '일' : ''}</small></div>
       ${[x.pen20, x.tru20, x.pe20].some(isNum) ? `<div><small>기관 세부 20일</small><b class="small" style="font-size:13px">연기금 ${eokN(x.pen20)} · 투신 ${eokN(x.tru20)} · 사모 ${eokN(x.pe20)}</b></div>` : ''}</div>` : '';
-  openModal(`<h3 style="font-size:18px">${back}${esc(x.name || code)} <span class="muted small">${code} · ${esc(x.ex || mk)}${st.ind || st.big ? ' · ' + esc(st.ind || st.big) : ''}</span> <button class="icon-btn" style="font-size:12px" onclick="printReport('${mk}','${code}')">🖨 PDF 리포트</button></h3>
+  openModal(`<h3 style="font-size:18px">${back}${esc(x.name || code)} <span class="muted small">${st.name_en ? esc(st.name_en) + ' · ' : ''}${code} · ${esc(x.ex || mk)}${st.ind || st.big ? ' · ' + esc(st.ind || st.big) : ''}</span> <button class="icon-btn" style="font-size:12px" onclick="printReport('${mk}','${code}')">🖨 PDF 리포트</button></h3>
     <div class="plan"><div><small>현재가</small><b>${P(x.price)}</b><small class="${cls(x.chg1d)}">${pct(x.chg1d)}</small></div>
       <div><small>시가총액</small><b>${cap(x.mcap)}</b></div><div><small>PER · PBR</small><b>${f2(x.per, 1)} · ${f2(x.pbr, 2)}</b></div>
       <div><small>영업이익률 · ROE</small><b>${isNum(st.opm) ? (st.opm * 100).toFixed(1) + '%' : '-'} · ${isNum(st.roe) ? (st.roe * 100).toFixed(1) + '%' : '-'}</b><small>매출성장 <span class="${cls(st.revg)}">${pct(st.revg)}</span></small></div>
@@ -588,8 +588,10 @@ async function stockView(mk, code) {
   });
 }
 const SV = {from: null};
+const subTxt = x => [[2, '연기금'], [3, '투신'], [4, '사모']].filter(([j]) => isNum(x[j])).map(([j, n]) => ` · ${n} ${Math.round(x[j] / 1e8).toLocaleString()}억`).join('');
 const pc1 = v => isNum(v) ? `<span class="${cls(v)}">${v > 0 ? '+' : ''}${(v * 100).toFixed(1)}%</span>` : '<span class="dim">-</span>';
-const maTag = s => !s.ma ? '<span class="dim">-</span>' : `<span class="tag" style="${s.ma === '정배열' ? 'color:var(--up);border-color:var(--up)' : s.ma === '역배열' ? 'color:var(--down);border-color:var(--down)' : ''}">${s.ma} ${s.ma_n}/5</span>`;
+const gcTxt = s => [isNum(s.gc520) ? `GC 5·20 ${s.gc520 ? s.gc520 + '일 전' : '오늘'}` : '', isNum(s.gc2060) ? `GC 20·60 ${s.gc2060 ? s.gc2060 + '일 전' : '오늘'}` : ''].filter(Boolean).join(' · ');
+const maTag = s => !s.ma ? '<span class="dim">-</span>' : s.pre ? `<span class="tag" style="color:var(--warn);border-color:var(--warn)" title="${gcTxt(s)}">전환 직전 ${s.ma_n}/5</span><br><span class="dim" style="font-size:10px">${gcTxt(s)}</span>` : `<span class="tag" style="${s.ma === '정배열' ? 'color:var(--up);border-color:var(--up)' : s.ma === '역배열' ? 'color:var(--down);border-color:var(--down)' : ''}">${s.ma} ${s.ma_n}/5</span>`;
 function retStrip(s) {
   if (!s || !isNum(s.r20)) return '';
   return `<div class="plan">${[['5일', s.r5], ['10일', s.r10], ['20일', s.r20], ['60일', s.r60], ['120일', s.r120], ['연초 이후', s.ytd]].map(([n, v]) => `<div><small>${n}</small><b>${pc1(v)}</b></div>`).join('')}
@@ -613,7 +615,7 @@ function peerTable(mk, code) {
 
 /* ---------------- 섹터 탭: 종목 기준 업종 트래커 + 월별 업종 수익률 ---------------- */
 async function ensureSect() { if (D.sect === undefined) D.sect = await fetch(`data/sectors.json?t=${Date.now()}`).then(r => r.ok ? r.json() : null).catch(() => null); return D.sect; }
-const SC = {mk: 'KR', lv: 'ind', sort: 'r20', yr: null, mode: 'ret', q: '', gs: 'r20'};
+const SC = {mk: 'KR', lv: 'ind', sort: 'r20', yr: null, mode: 'board', hl: null, all: false, q: '', gs: 'r20'};
 const LBL = {'주도 지속': 'var(--up)', '신규 부상': 'var(--warn)', '반짝 후 이탈': 'var(--down)', '꾸준한 강세': 'var(--accent)'};
 const lblTag = l => l ? `<span class="tag" style="color:${LBL[l]};border-color:${LBL[l]};white-space:nowrap">${l}</span>` : '';
 const heat = (v, mx = 0.15) => isNum(v) ? heatBg(v * 100, mx * 100) : '';
@@ -646,7 +648,7 @@ function renderSector() {
   const fsum = (g, m) => { const x = g.mflow?.[m]; return x ? x[0] + x[1] : null; };
   const fmx = Math.max(1, ...L.groups.flatMap(g => Object.values(g.mflow || {}).map(x => Math.abs(x[0] + x[1]))));
   const cell = (g, m) => { const v = g.monthly?.[m], b = B.monthly?.[m];
-    if (SC.mode === 'flow') { const f = fsum(g, m); return isNum(f) ? `<td class="num" style="${heatBg(f / fmx * 10, 6)}" title="${esc(g.name)} ${m}: 외국인 ${Math.round(g.mflow[m][0] / 1e8).toLocaleString()}억 · 기관 ${Math.round(g.mflow[m][1] / 1e8).toLocaleString()}억 · 수익률 ${pct(v)}">${f > 0 ? '+' : ''}${Math.round(f / 1e8).toLocaleString('ko-KR')}${m === S.cur ? '<sup class="dim">*</sup>' : ''}</td>` : '<td class="num dim">-</td>'; }
+    if (SC.mode === 'flow') { const f = fsum(g, m); return isNum(f) ? `<td class="num" style="${heatBg(f / fmx * 10, 6)}" title="${esc(g.name)} ${m}: 외국인 ${Math.round(g.mflow[m][0] / 1e8).toLocaleString()}억 · 기관 ${Math.round(g.mflow[m][1] / 1e8).toLocaleString()}억${subTxt(g.mflow[m])} · 수익률 ${pct(v)}">${f > 0 ? '+' : ''}${Math.round(f / 1e8).toLocaleString('ko-KR')}${m === S.cur ? '<sup class="dim">*</sup>' : ''}</td>` : '<td class="num dim">-</td>'; }
     if (!isNum(v)) return '<td class="num dim">-</td>';
     const r = g.rank?.[m], x = SC.mode === 'ex' && isNum(b) ? v - b : v, top = isNum(r) && r >= 0.75;
     const txt = SC.mode === 'rank' ? (isNum(r) ? Math.round((1 - r) * (L.groups.length - 1)) + 1 + '위' : '-') : `${x > 0 ? '+' : ''}${(x * 100).toFixed(1)}`;
@@ -658,18 +660,39 @@ function renderSector() {
       ${mgs.map(g => `<tr onclick="secGroup('${SC.mk}','${L.key}',${esc(JSON.stringify(g.name))})"><td class="l" style="position:sticky;left:0;background:var(--panel);white-space:nowrap"><b>${esc(g.name)}</b> <span class="dim small">${g.n}</span></td>${ms.map(m => cell(g, m)).join('')}
         <td class="num">${g.topq12}/${g.n12}</td><td class="num">${g.beat12}/${g.n12}</td><td>${lblTag(g.label)}</td></tr>`).join('')}</tbody></table></div>`
     : '<div class="empty">월별 자료 없음</div>';
+  const C = M.cands || [], cRow = c => { const s = S.stocks[SC.mk + ':' + c.code] || {}; const ck = (ok, t) => `<span class="tag" style="${ok ? 'color:var(--up);border-color:var(--up)' : 'opacity:.45'}">${ok ? '✓' : '✗'} ${t}</span>`;
+      return `<tr onclick="stockView('${SC.mk}','${c.code}')"><td class="l name"><b>${esc(s.name || c.code)}</b> ${c.n === 3 ? '<span class="tag" style="color:var(--warn);border-color:var(--warn)">후보</span>' : '<span class="tag">근접</span>'}<small>${s.mcap ? capTxt({mcap: s.mcap, market: SC.mk}) + ' · ' : ''}${c.groups.map(esc).join(', ')}</small></td>
+        <td>${lblTag(c.label)}</td><td class="num">${price(s.price, SC.mk)}<br><span class="small">${pc1(s.chg1d)}</span></td><td class="num">${pc1(s.r20)}</td>
+        <td>${ck(c.hi, '고점 ' + (isNum(s.off_hi) ? (s.off_hi >= -0.0005 ? '신고가' : pct(s.off_hi)) : '-'))}${ck(c.tv, '거래대금 ' + pct(s.tv_chg, 0))}${ck(c.al, c.align === '정배열' ? '정배열' : '전환 직전 · ' + gcTxt(s))}</td></tr>`; };
+  const candH = C.length ? `<div class="card" style="margin-bottom:12px;border-color:var(--warn)"><h3>오늘의 주도주 후보 <span class="small muted">${SC.mk === 'KR' ? '국내' : '미국'} · 후보 ${C.filter(c => c.n === 3).length} · 근접 ${C.filter(c => c.n === 2).length}</span></h3>
+      <div class="tablewrap" style="max-height:${UI.candAll ? 'none' : '420px'};overflow:auto"><table><thead><tr><th class="l">종목 · 속한 업종</th><th>업종 상태</th><th>현재가</th><th>20일</th><th class="l">조건</th></tr></thead><tbody>${C.map(cRow).join('')}</tbody></table></div>
+      <div class="small dim">'주도 지속'·'신규 부상' 소분류·테마 안에서 ① 52주 고점 5% 이내 ② 거래대금 최근 5일 평균이 20일 평균보다 50% 이상 ③ 정배열(5>10>20>60>120) 또는 전환 직전(최근 10거래일 안에 5일선이 20일선, 또는 20일선이 60일선을 위로 돌파 + 현재가가 20일선 위). 셋 다 = 후보, ③ 포함 둘 = 근접. 매수 신호가 아니라 관찰 목록입니다.</div></div>`
+    : `<div class="note small" style="margin-bottom:12px">오늘의 주도주 후보 없음 — '주도 지속'·'신규 부상' 업종 안에 52주 고점 근접·거래대금 증가·정배열(또는 전환 직전) 조건을 함께 맞춘 종목이 없습니다.</div>`;
+  const miss = SC.mk === 'KR' && (M.fix_miss || []).length ? `<div class="note small" style="margin-bottom:8px">소분류 보정 파일(config/kr_industry_fix.txt)에서 못 찾은 종목: <b>${M.fix_miss.map(esc).join(', ')}</b> — 정확한 종목명이나 6자리 코드로 고쳐 주세요.</div>` : '';
+  // 월별 순위표: 달마다 1등 → 꼴등 순서로
+  const nTop = SC.all ? 999 : 10, hl = SC.hl;
+  const board = ms.length ? (() => { const cols = ms.map(m => L.groups.filter(g => isNum(g.monthly?.[m])).sort((a, b) => b.monthly[m] - a.monthly[m]));
+      const nRow = Math.min(nTop, Math.max(...cols.map(c => c.length)));
+      const hg = hl && L.groups.find(g => g.name === hl);
+      return `${hg ? `<div class="note small" style="margin-bottom:6px">선택: <b>${esc(hl)}</b> ${lblTag(hg.label)} — ${ms.map((m, i) => { const r = cols[i].findIndex(g => g.name === hl); return `${+m.slice(5)}월 ${r >= 0 ? r + 1 + '위' : '-'}`; }).join(' · ')}
+          <button class="icon-btn" style="font-size:12px" onclick="secGroup('${SC.mk}','${L.key}',${esc(JSON.stringify(hl))})">업종 상세 →</button> <button class="icon-btn" style="font-size:12px" onclick="SC.hl=null;renderSector()">선택 해제</button></div>` : '<div class="small muted" style="margin-bottom:6px">칸을 누르면 그 업종이 달마다 몇 위였는지 모든 달에 표시됩니다.</div>'}
+        <div class="tablewrap" style="overflow:auto"><table class="heat"><thead><tr><th style="position:sticky;left:0;background:var(--panel);z-index:1">순위</th>${ms.map((m, i) => `<th>${+m.slice(5)}월${m === S.cur ? '*' : ''}<br><span class="dim small">시장 ${isNum(B.monthly?.[m]) ? sgn(B.monthly[m] * 100, 1) : '-'}</span></th>`).join('')}</tr></thead><tbody>
+        ${Array.from({length: nRow}, (_, r) => `<tr><td class="num" style="position:sticky;left:0;background:var(--panel)"><b>${r + 1}</b></td>${cols.map((c, i) => { const g = c[r]; if (!g) return '<td></td>'; const v = g.monthly[ms[i]], f = fsum(g, ms[i]), on = hl === g.name;
+          return `<td class="l" style="${heat(v, 0.12)};cursor:pointer;white-space:nowrap;min-width:110px;${on ? 'box-shadow:inset 0 0 0 2px var(--warn);font-weight:800' : hl ? 'opacity:.55' : ''}" onclick="SC.hl=${on ? 'null' : esc(JSON.stringify(g.name))};renderSector()" title="${esc(g.name)} ${ms[i]}: ${pct(v)}${isNum(f) ? ' · 외+기 ' + Math.round(f / 1e8).toLocaleString() + '억' : ''}"><span style="font-size:12px">${esc(g.name.length > 9 ? g.name.slice(0, 9) + '…' : g.name)}</span><br><b class="num" style="font-size:12px">${v > 0 ? '+' : ''}${(v * 100).toFixed(1)}%</b>${isNum(f) && f > 0 && r < Math.ceil(c.length / 4) ? ' <span style="color:var(--warn)">◆</span>' : ''}</td>`; }).join('')}</tr>`).join('')}</tbody></table></div>
+        <div style="margin-top:6px"><button class="icon-btn" style="font-size:12px" onclick="SC.all=!SC.all;renderSector()">${SC.all ? '상위 10위만' : `전체 ${L.groups.length}위까지 보기`}</button></div>`; })() : '';
   $('#app').innerHTML = `<div class="section"><h2>섹터 트래커</h2><span class="small muted">ETF가 아니라 유니버스 종목을 업종으로 묶어 계산 · ${esc(S.asof)} 기준</span></div>
     <div class="controls"><div class="seg">${btn('mk', 'KR', '<span class="mk kr">KR</span> 국내', SC.mk === 'KR')}${btn('mk', 'US', '<span class="mk us">US</span> 미국', SC.mk === 'US')}</div>
       <div class="seg">${M.levels.map(l => btn('lv', l.key, `${esc(l.name)} <span class="dim small">${l.groups.length}</span>`, l.key === L.key)).join('')}</div>
       <input placeholder="업종·종목 검색" value="${esc(SC.q)}" oninput="SC.q=this.value;clearTimeout(window._sq);window._sq=setTimeout(()=>{renderSector();const e=document.querySelector('#app input');e&&(e.focus(),e.setSelectionRange(e.value.length,e.value.length))},300)" style="width:160px">
       <select onchange="SC.sort=this.value;renderSector()">${[['r20', '20일 수익률'], ['r5', '5일'], ['r60', '60일'], ['ytd', '연초 이후'], ['label', '주도 상태'], ['near_hi', '52주 고점 근접'], ['tv_chg', '거래대금 증가'], ['mcap', '시총']].map(([k, n]) => `<option value="${k}" ${SC.sort === k ? 'selected' : ''}>${n} 순</option>`).join('')}</select></div>
     <div class="small dim" style="margin-bottom:8px">분류: ${esc(L.src || '')} · 업종 수익률 = 시총 가중${L.key === 'theme' ? ' (테마는 동일 비중)' : ''} · 행을 누르면 종목별 시총·영업이익률·PER·5/10/20/60/120일 추이${SC.mk === 'KR' && M.n_extra ? ` · 테마 추가종목 ${M.n_extra}개 포함` : ''}</div>
+    ${miss}${candH}
     ${tbl}
     <div class="section" style="margin-top:18px"><h2>월별 ${esc(L.name)} 수익률</h2><span class="small muted">주도 섹터인지, 한 달 반짝한 테마인지 보는 표 · * = 이번 달(진행 중)</span></div>
     <div class="controls"><div class="seg">${years.map(y => btn('yr', y, y + '년', y === yr)).join('')}</div>
-      <div class="seg">${btn('mode', 'ret', '수익률 %', SC.mode === 'ret')}${btn('mode', 'ex', '시장 대비 %p', SC.mode === 'ex')}${btn('mode', 'rank', '순위', SC.mode === 'rank')}${SC.mk === 'KR' ? btn('mode', 'flow', '외+기 수급 억원', SC.mode === 'flow') : ''}</div>
-      <span class="small muted">월 이름을 누르면 그 달 순으로 정렬</span></div>
-    ${heatT}
+      <div class="seg">${btn('mode', 'board', '월별 순위표', SC.mode === 'board')}${btn('mode', 'ret', '수익률 %', SC.mode === 'ret')}${btn('mode', 'ex', '시장 대비 %p', SC.mode === 'ex')}${btn('mode', 'rank', '순위', SC.mode === 'rank')}${SC.mk === 'KR' ? btn('mode', 'flow', '외+기 수급 억원', SC.mode === 'flow') : ''}</div>
+      <span class="small muted">${SC.mode === 'board' ? '달마다 1위부터 순서대로 (◆ = 상위 25% 안에서 외+기 순매수)' : '월 이름을 누르면 그 달 순으로 정렬'}</span></div>
+    ${SC.mode === 'board' ? board : heatT}
     <div class="note small" style="margin-top:8px"><b>상태 판정 규칙</b> (그 달 업종 간 순위 기준, 노란 테두리 = 그 달 상위 25%)<br>
       ${lblTag('주도 지속')} 최근 4개월(이번 달 포함) 중 3번 이상 상위 25% · ${lblTag('신규 부상')} 지난달·이번 달에 상위 25%인데 그 전 6개월엔 1번 이하<br>
       ${lblTag('반짝 후 이탈')} 최근 6개월 안에 상위 10%를 찍었지만 지난달·이번 달은 중간 아래, 그 6개월 동안 상위 25%는 2번 이하 · ${lblTag('꾸준한 강세')} 최근 12개월 중 시장보다 오른 달이 3분의 2 이상<br>
@@ -679,7 +702,7 @@ function secGroup(mk, lv, name) {
   const S = D.sect, M = S.markets[mk], L = M.levels.find(l => l.key === lv), g = L?.groups.find(x => x.name === name); if (!g) return;
   SG.k = SG.k || 'r20';
   const rows = g.codes.map(c => S.stocks[mk + ':' + c]).filter(Boolean), k = SG.k;
-  const sv = s => k === 'mcap' ? s.mcap || 0 : k === 'flow' ? (s.f20 || 0) + (s.i20 || 0) : k === 'ma' ? (s.ma_n ?? -1) + (s.ma === '정배열' ? 10 : 0) : s[k] ?? -9;
+  const sv = s => k === 'mcap' ? s.mcap || 0 : k === 'flow' ? (s.f20 || 0) + (s.i20 || 0) : k === 'ma' ? (s.ma_n ?? -1) + (s.ma === '정배열' ? 10 : s.pre ? 6 : 0) : s[k] ?? -9;
   rows.sort((a, b) => sv(b) - sv(a));
   const ms = Object.keys(g.monthly || {}).sort().slice(-12), mmx = Math.max(0.01, ...ms.map(m => Math.abs(g.monthly[m])));
   const pp = v => isNum(v) ? (v * 100).toFixed(1) + '%' : '-';
@@ -691,10 +714,11 @@ function secGroup(mk, lv, name) {
       <div><small>52주 고점 5% 이내 / 거래대금 증가</small><b>${isNum(g.near_hi) ? Math.round(g.near_hi * 100) : '-'}% / ${pct(g.tv_chg, 0)}</b><small>종목 비율 · 최근 5일 ÷ 20일 평균</small></div></div>
     ${ms.length ? `<div class="small muted">최근 12개월 월별 수익률 (진한 막대 = 그 달 상위 25%, 아래 작은 숫자 = 시장 대비 %p)</div><div style="display:grid;grid-template-columns:repeat(${ms.length},1fr);gap:3px;align-items:end;height:90px;margin:4px 0 2px">${ms.map(m => { const v = g.monthly[m]; return `<div title="${m} ${pct(v)} · 시장 ${pct(M.bench.monthly?.[m])}" style="height:${Math.max(3, Math.abs(v) / mmx * 86)}px;background:${v >= 0 ? 'var(--up)' : 'var(--down)'};opacity:${g.rank?.[m] >= 0.75 ? 1 : 0.55};border-radius:3px 3px 0 0"></div>`; }).join('')}</div>
       <div style="display:grid;grid-template-columns:repeat(${ms.length},1fr);gap:3px;text-align:center" class="small">${ms.map(m => `<div><span class="dim">${+m.slice(5)}월</span><br>${pc1(g.monthly[m])}<br><span class="dim" style="font-size:10px">${isNum(M.bench.monthly?.[m]) ? sgn((g.monthly[m] - M.bench.monthly[m]) * 100, 1) : ''}</span></div>`).join('')}</div>
-      ${g.mflow && ms.some(m => g.mflow[m]) ? `<div style="display:grid;grid-template-columns:repeat(${ms.length},1fr);gap:3px;text-align:center;margin-top:4px;border-top:1px solid var(--line);padding-top:4px" class="small">${ms.map(m => { const x = g.mflow[m]; return `<div title="${m} 외국인 ${x ? Math.round(x[0] / 1e8).toLocaleString() : '-'}억 · 기관 ${x ? Math.round(x[1] / 1e8).toLocaleString() : '-'}억">${x ? eokN(x[0] + x[1]) : '<span class="dim">-</span>'}</div>`; }).join('')}</div><div class="small dim" style="text-align:right">↑ 월별 외국인+기관 순매수 (억원, 숫자에 대면 외국인·기관 따로)</div>` : ''}` : ''}
+      ${g.mflow && ms.some(m => g.mflow[m]) ? `<div style="display:grid;grid-template-columns:repeat(${ms.length},1fr);gap:3px;text-align:center;margin-top:4px;border-top:1px solid var(--line);padding-top:4px" class="small">${ms.map(m => { const x = g.mflow[m]; return `<div title="${m} 외국인 ${x ? Math.round(x[0] / 1e8).toLocaleString() : '-'}억 · 기관 ${x ? Math.round(x[1] / 1e8).toLocaleString() : '-'}억${x ? subTxt(x) : ''}">${x ? eokN(x[0] + x[1]) : '<span class="dim">-</span>'}</div>`; }).join('')}</div><div class="small dim" style="text-align:right">↑ 월별 외국인+기관 순매수 (억원, 숫자에 대면 외국인·기관 따로)</div>
+      ${ms.some(m => (g.mflow[m] || []).slice(2).some(isNum)) ? [[2, '연기금'], [3, '투신'], [4, '사모']].map(([j, n]) => `<div style="display:grid;grid-template-columns:repeat(${ms.length},1fr);gap:3px;text-align:center" class="small">${ms.map(m => { const v = (g.mflow[m] || [])[j]; return `<div>${isNum(v) ? eokN(v) : '<span class="dim">-</span>'}</div>`; }).join('')}</div><div class="small dim" style="text-align:right">↑ ${n}</div>`).join('') : '<div class="small dim" style="text-align:right">연기금·투신·사모 월별은 KRX 금액 자료가 들어오는 달부터 쌓입니다</div>'}` : ''}` : ''}
     <div class="controls" style="margin-top:10px"><span class="small muted">정렬</span> ${sorts.map(([kk, n]) => `<button class="icon-btn" style="font-size:12px;${k === kk ? 'border-color:var(--accent);color:var(--accent)' : ''}" onclick="SG.k='${kk}';secGroup('${mk}','${lv}',${esc(JSON.stringify(name))})">${n}</button>`).join(' ')}</div>
     <div class="tablewrap"><table><thead><tr><th class="l">종목</th><th>현재가</th><th>5일</th><th class="hm">10일</th><th>20일</th><th>60일</th><th class="hm">120일</th><th>이평</th><th>52주<br><span class="dim small">고점 대비</span></th><th>거래대금<br><span class="dim small">5일/20일</span></th><th class="hm">영업이익률</th><th class="hm">매출성장</th><th class="hm">PER · PBR</th><th class="hm">ROE</th>${mk === 'KR' ? '<th class="hm">외+기 20일<br><span class="dim small">억원</span></th>' : ''}</tr></thead><tbody>
-    ${rows.map(s => `<tr onclick="SV.from={mk:'${mk}',lv:'${lv}',g:${esc(JSON.stringify(name))}};stockView('${mk}','${s.code}')"><td class="l name"><b>${esc(s.name)}</b>${s.extra ? ' <span class="tag">테마 추가</span>' : ''}<small>${s.mcap ? capTxt({mcap: s.mcap, market: mk}) + ' · ' : ''}${s.code}${lv !== 'ind' && s.ind ? '<span class="hm"> · ' + esc(s.ind) + '</span>' : ''}</small></td>
+    ${rows.map(s => `<tr onclick="SV.from={mk:'${mk}',lv:'${lv}',g:${esc(JSON.stringify(name))}};stockView('${mk}','${s.code}')"><td class="l name"><b>${esc(s.name)}</b>${s.extra ? ` <span class="tag">${s.ind_fix ? '보정 추가' : '테마 추가'}</span>` : s.ind_fix ? ` <span class="tag" title="네이버 분류: ${esc(s.ind_fix)}">보정</span>` : ''}<small>${s.mcap ? capTxt({mcap: s.mcap, market: mk}) + ' · ' : ''}${s.code}${lv !== 'ind' && s.ind ? '<span class="hm"> · ' + esc(s.ind) + '</span>' : ''}</small></td>
       <td class="num">${price(s.price, mk)}<br><span class="small">${pc1(s.chg1d)}</span></td><td class="num" style="${heat(s.r5, 0.1)}">${pc1(s.r5)}</td><td class="num hm" style="${heat(s.r10, 0.12)}">${pc1(s.r10)}</td><td class="num" style="${heat(s.r20, 0.15)}">${pc1(s.r20)}</td><td class="num" style="${heat(s.r60, 0.3)}">${pc1(s.r60)}</td><td class="num hm" style="${heat(s.r120, 0.45)}">${pc1(s.r120)}</td>
       <td>${maTag(s)}</td><td class="num" style="${isNum(s.off_hi) && s.off_hi >= -0.05 ? 'color:var(--up);font-weight:800' : ''}">${isNum(s.off_hi) ? (s.off_hi >= -0.0005 ? '신고가' : pct(s.off_hi)) : '-'}</td>
       <td class="num" style="${isNum(s.tv_chg) && s.tv_chg >= 0.5 ? 'color:var(--warn);font-weight:800' : ''}">${pct(s.tv_chg, 0)}</td><td class="num hm">${pp(s.opm)}</td><td class="num hm ${cls(s.revg)}">${pct(s.revg)}</td><td class="num hm">${f2(s.per, 1)}<br><span class="small">${f2(s.pbr, 2)}</span></td><td class="num hm">${pp(s.roe)}</td>${mk === 'KR' ? `<td class="num hm">${isNum(s.f20) ? eokN((s.f20 || 0) + (s.i20 || 0)) : '-'}</td>` : ''}</tr>`).join('')}</tbody></table></div>

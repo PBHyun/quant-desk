@@ -57,18 +57,66 @@ def read_themes() -> list[dict]:
     return [t for t in out if t["codes"]]
 
 
+FIX = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "config", "kr_industry_fix.txt")
+
+
+def read_fix() -> list[dict]:
+    """config/kr_industry_fix.txt → [{ind, items:[종목명 또는 코드]}]"""
+    out, cur = [], None
+    if not os.path.exists(FIX):
+        return out
+    for line in open(FIX, encoding="utf-8"):
+        s_ = line.strip()
+        if s_.startswith("##"):
+            cur = {"ind": s_[2:].strip(), "items": []}
+            out.append(cur)
+            continue
+        if not s_ or s_.startswith("#") or cur is None:
+            continue
+        x = s_.split("#")[0].strip()
+        if x:
+            cur["items"].append(x)
+    return [f for f in out if f["items"]]
+
+
+def resolve_fix(fix: list[dict], ctxs: list[dict], mode: str | None) -> tuple[dict, dict, list]:
+    """보정 파일의 이름·코드 → ({코드: 소분류}, {코드: 전 종목 목록 정보}, [못 찾은 이름])"""
+    norm = lambda x: re.sub(r"[\s()㈜]", "", str(x)).upper()
+    by_name = {norm(c["name"]): c["code"] for c in ctxs if c["market"] == "KR"}
+    listing = {}
+    if mode == "LIVE" and fix:     # 이름 → 코드 변환 + 유니버스 밖 종목의 시장·시총·PER
+        import data_kr
+        listing = safe(data_kr.kr_listing, {}, "국내 전 종목 목록") or {}
+    for code, v in listing.items():
+        by_name.setdefault(norm(v["name"]), code)
+    mp, miss = {}, []
+    for f in fix:
+        for it in f["items"]:
+            code = it if re.fullmatch(r"\d{6}", it) else by_name.get(norm(it))
+            if code:
+                mp[code] = f["ind"]
+            else:
+                miss.append(f"{f['ind']}: {it}")
+    if miss:
+        log.warning("소분류 보정: 못 찾은 종목 %s", ", ".join(miss))
+    return mp, listing, miss
+
+
 def _mk_of(code: str) -> str:
     return "KR" if re.fullmatch(r"\d{6}", code) else "US"
 
 
-def fetch_extras(themes: list[dict], have: set, mode: str) -> list[dict]:
-    """테마에만 있고 유니버스에 없는 종목 → 일봉·재무를 따로 받아 최소 컨텍스트로."""
-    want = {}
+def fetch_extras(themes: list[dict], have: set, mode: str, fix_codes: dict | None = None, listing: dict | None = None) -> list[dict]:
+    """테마·소분류 보정에만 있고 유니버스에 없는 종목 → 일봉·수급·재무를 따로 받아 최소 컨텍스트로."""
+    want, listing = {}, listing or {}
     for t in themes:
         for c in t["codes"]:
             k = (_mk_of(c), c)
             if k not in have:
                 want[k] = t["names"].get(c, c)
+    for c in (fix_codes or {}):
+        if ("KR", c) not in have:
+            want[("KR", c)] = (listing.get(c) or {}).get("name") or c
     if not want or mode != "LIVE":
         return []
     out = []
@@ -79,12 +127,17 @@ def fetch_extras(themes: list[dict], have: set, mode: str) -> list[dict]:
         import data_kr
         fin = safe(lambda: data_fin.collect("KR", kr), {}, "테마 추가종목 재무") or {}
         for c in kr:
-            df = safe(lambda c=c: data_kr.ohlcv_one(c, "KOSDAQ"), None, f"테마 추가종목 {c}")
+            li = listing.get(c) or {}
+            df = safe(lambda c=c: data_kr.ohlcv_one(c, li.get("market") or "KOSDAQ"), None, f"추가종목 {c}")
             if df is None or len(df) < 30:
                 continue
+            fl = safe(lambda c=c: data_kr.flows_one(c), None, f"추가종목 수급 {c}")
             p = (fin.get(c) or [{}])
-            out.append({"code": c, "name": want[("KR", c)], "market": "KR", "df": df, "flows": None, "extra": True,
-                        "fund": {}, "_periods": p})
+            per, roe = li.get("per"), li.get("roe")
+            out.append({"code": c, "name": li.get("name") or want[("KR", c)], "market": "KR", "exchange": li.get("market", ""),
+                        "df": df, "flows": fl, "extra": True, "_periods": p,
+                        "fund": {"mcap": li.get("mcap"), "per": per if per and per > 0 else None,
+                                 "pbr": per * roe / 100 if per and roe and per > 0 else None}})
     if us:
         import data_us
         px = safe(lambda: data_us.prices(us), {}, "테마 추가종목(미국) 일봉") or {}
@@ -94,7 +147,7 @@ def fetch_extras(themes: list[dict], have: set, mode: str) -> list[dict]:
             out.append({"code": c, "name": info.get("shortName") or c, "market": "US", "df": df, "flows": None, "extra": True,
                         "fund": {"mcap": info.get("marketCap"), "per": info.get("trailingPE"), "pbr": info.get("priceToBook")},
                         "_info": info})
-    log.info("테마 추가종목 %d / 요청 %d", len(out), len(want))
+    log.info("섹터 추가종목(테마·소분류 보정) %d / 요청 %d", len(out), len(want))
     return out
 
 
@@ -102,7 +155,9 @@ def _stock_row(c: dict, d: dict) -> dict:
     df = c["df"]
     cl = df["close"].astype(float)
     px = float(cl.iloc[-1])
-    r = {"code": c["code"], "name": c["name"], "mk": c["market"], "ex": c.get("exchange", ""), "price": _f(px, 4),
+    import us_names_ko
+    nm = us_names_ko.KO.get(c["code"]) if c["market"] == "US" else None
+    r = {"code": c["code"], "name": nm or c["name"], "name_en": c["name"] if nm else None, "mk": c["market"], "ex": c.get("exchange", ""), "price": _f(px, 4),
          "chg1d": _f(cl.iloc[-1] / cl.iloc[-2] - 1) if len(cl) > 1 else None, "extra": bool(c.get("extra"))}
     for n in HORIZONS:
         r[f"r{n}"] = _f(cl.iloc[-1] / cl.iloc[-n - 1] - 1) if len(cl) > n else None
@@ -113,6 +168,21 @@ def _stock_row(c: dict, d: dict) -> dict:
         r["ma_n"] = int(sum(px > m for m in mas))          # 현재가가 위에 있는 이평선 수 (0~5)
         r["ma"] = "정배열" if all(mas[i] > mas[i + 1] for i in range(4)) else "역배열" if all(mas[i] < mas[i + 1] for i in range(4)) else "혼조"
         r["gap20"] = _f(px / mas[2] - 1)
+    # 골든크로스: 단기선이 장기선을 아래→위로 뚫은 지 며칠 됐는지 (지금도 위에 있을 때만, 최근 10거래일 안)
+    def gc(a_, b_):
+        if len(cl) < b_ + 12:
+            return None
+        sa, sb_ = cl.rolling(a_).mean().tail(12), cl.rolling(b_).mean().tail(12)
+        up = (sa > sb_).tolist()
+        if not up[-1]:
+            return None
+        for i in range(len(up) - 1, 0, -1):
+            if up[i] and not up[i - 1]:
+                return len(up) - 1 - i
+        return None
+    r["gc520"], r["gc2060"] = gc(5, 20), gc(20, 60)
+    r["pre"] = bool(r.get("ma") != "정배열" and (r["gc520"] is not None or r["gc2060"] is not None)
+                    and r.get("gap20") is not None and r["gap20"] > 0)        # 정배열 전환 직전 (최근 골든크로스 + 20일선 위)
     hi = float(cl.tail(250).max())
     r["off_hi"] = _f(px / hi - 1) if hi else None           # 52주 고점 대비
     if "volume" in df:
@@ -220,8 +290,24 @@ def _month_flows(ctxs: list[dict]) -> dict:
         per = idx.to_period("M").astype(str)
         fm = pd.Series(fa.values, index=per).groupby(level=0).sum()
         im = pd.Series(ia.values, index=per).groupby(level=0).sum() if ia is not None else fm * 0
+        # 기관 세부(연기금·투신·사모): KRX 금액 자료가 있는 날만 합산, 한 달 내내 없으면 None
+        subs = []
+        for k in ("pension_amt", "trust_amt", "pe_amt"):
+            if k in fl:
+                v = pd.Series(pd.to_numeric(fl[k], errors="coerce").values, index=per)
+                subs.append((v.groupby(level=0).sum(min_count=1), v.notna().groupby(level=0).sum()))
+            else:
+                subs.append((None, None))
         first = per[0]        # 첫 달은 중간부터 기록됐을 수 있어 제외
-        out[c["code"]] = {m: [float(fm[m]), float(im.get(m, 0))] for m in fm.index if m != first or idx[0].day <= 3}
+        res = {}
+        for m in fm.index:
+            if m == first and idx[0].day > 3:
+                continue
+            row = [float(fm[m]), float(im.get(m, 0))]
+            for sv, cnt in subs:
+                row.append(float(sv[m]) if sv is not None and m in sv and cnt[m] >= 10 and sv[m] == sv[m] else None)
+            res[m] = row
+        out[c["code"]] = res
     return out
 
 
@@ -259,7 +345,9 @@ def _labels(series: dict, months: list[str], cur: str, ranks: dict, bench: dict)
 def build(ctxs: list[dict], d: dict, kr_ind: dict | None) -> dict:
     themes = read_themes()
     base = [c for c in ctxs]
-    extras = safe(lambda: fetch_extras(themes, {(c["market"], c["code"]) for c in base}, d.get("mode")), [], "테마 추가종목") or []
+    fix_map, listing, fix_miss = safe(lambda: resolve_fix(read_fix(), base, d.get("mode")), ({}, {}, []), "소분류 보정") or ({}, {}, [])
+    extras = safe(lambda: fetch_extras(themes, {(c["market"], c["code"]) for c in base}, d.get("mode"), fix_map, listing), [],
+                  "섹터 추가종목") or []
     allc = base + extras
     rows = {}
     for c in allc:
@@ -274,7 +362,9 @@ def build(ctxs: list[dict], d: dict, kr_ind: dict | None) -> dict:
             continue
         if c["market"] == "KR":
             r["big"] = c.get("sector") or ""
-            r["ind"] = kr_map.get(c["code"]) or ""
+            r["ind"] = fix_map.get(c["code"]) or kr_map.get(c["code"]) or ""
+            if c["code"] in fix_map:
+                r["ind_fix"] = kr_map.get(c["code"]) or "추가"
         else:
             info = c.get("_info") or usf.get(c["code"]) or {}
             import sector_ko as K     # 미국 섹터·업종도 한글로 (영문 원문은 big_en·ind_en 에 보관)
@@ -310,7 +400,8 @@ def build(ctxs: list[dict], d: dict, kr_ind: dict | None) -> dict:
                 groups = {t["name"]: [c for c in t["codes"] if (mk, c) in rows] for t in themes}
             else:
                 groups = {}
-                for c in uni:
+                fixed_extra = [c["code"] for c in cs if c.get("extra") and c["code"] in fix_map] if key == "ind" else []
+                for c in uni + fixed_extra:
                     g = rows[(mk, c)].get(key)
                     if g:
                         groups.setdefault(g, []).append(c)
@@ -352,12 +443,17 @@ def build(ctxs: list[dict], d: dict, kr_ind: dict | None) -> dict:
                     # 월별 외국인·기관 순매수 합계 (확정 월 고정, 최근 2개월만 재계산 — 수익률과 같은 규칙)
                     fnew = {}
                     for c in codes:
-                        for m, (fv, iv) in (mflow.get(c) or {}).items():
-                            x = fnew.setdefault(m, [0.0, 0.0])
-                            x[0] += fv; x[1] += iv
+                        for m, v in (mflow.get(c) or {}).items():
+                            x = fnew.setdefault(m, [0.0, 0.0, None, None, None])
+                            x[0] += v[0]; x[1] += v[1]
+                            for j in (2, 3, 4):       # 연기금·투신·사모: 자료 있는 종목만 합산
+                                if len(v) > j and v[j] is not None:
+                                    x[j] = (x[j] or 0.0) + v[j]
                     fs = sb.setdefault("_flow", {}).setdefault(key, {})
                     fo = {} if key == "theme" else fs.get(g, {})
-                    fo.update({m: [round(v[0]), round(v[1])] for m, v in fnew.items() if m >= keep_from or m not in fo})
+                    rnd = lambda v: [round(v[0]), round(v[1])] + [None if x is None else round(x) for x in v[2:]]
+                    fo.update({m: rnd(v) for m, v in fnew.items() if m >= keep_from or m not in fo or
+                               (any(x is not None for x in v[2:]) and all(x is None for x in fo[m][2:]))})
                     fs[g] = dict(sorted(fo.items()))
                     st["mflow"] = fs[g]
                 gl.append(st)
@@ -377,7 +473,9 @@ def build(ctxs: list[dict], d: dict, kr_ind: dict | None) -> dict:
             gl.sort(key=lambda g: -(g.get("r20") if g.get("r20") is not None else -9))
             levels.append({"key": key, "name": lname, "groups": gl, "src": _src(mk, key, kr_ind), "months": months})
         out["markets"][mk] = {"levels": levels, "bench": {"monthly": bench, **bench_now},
-                              "n": len(uni), "n_extra": len(cs) - len(uni)}
+                              "n": len(uni), "n_extra": len(cs) - len(uni), "cands": _cands(mk, levels, rows)}
+        if mk == "KR":
+            out["markets"][mk]["fix_miss"] = fix_miss
     write_json(STATE, saved)
     out["_alerts"] = label_alerts(out, d.get("mode"))
     out["stocks"] = {f"{mk}:{c}": r for (mk, c), r in rows.items()}
@@ -436,3 +534,39 @@ def label_alerts(out: dict, mode: str | None) -> list[dict]:
 
 def _pp(v):
     return "-" if v is None else f"{v * 100:+.1f}%"
+
+
+LEAD = ("주도 지속", "신규 부상")
+
+
+def _cands(mk: str, levels: list[dict], rows: dict) -> list[dict]:
+    """주도주 후보: '주도 지속'·'신규 부상' 소분류·테마 안에서
+    ① 52주 고점 5% 이내 ② 거래대금 5일/20일 +50% 이상 ③ 정배열 또는 전환 직전(최근 10일 골든크로스 + 20일선 위).
+    셋 다 = 후보, ③ 포함 둘 = 근접."""
+    seen, out = {}, []
+    for lv in levels:
+        if lv["key"] == "big":
+            continue
+        for g in lv["groups"]:
+            if g.get("label") not in LEAD:
+                continue
+            for code in g["codes"]:
+                r = rows.get((mk, code))
+                if not r:
+                    continue
+                hi = r.get("off_hi") is not None and r["off_hi"] >= -0.05
+                tv = r.get("tv_chg") is not None and r["tv_chg"] >= 0.5
+                al = r.get("ma") == "정배열" or bool(r.get("pre"))
+                n = hi + tv + al
+                if not al or n < 2:
+                    continue
+                if code in seen:
+                    seen[code]["groups"].append(g["name"])
+                    continue
+                x = {"code": code, "group": g["name"], "groups": [g["name"]], "level": lv["key"], "label": g["label"],
+                     "hi": hi, "tv": tv, "al": al, "n": n, "align": "정배열" if r.get("ma") == "정배열" else "전환 직전",
+                     "gc520": r.get("gc520"), "gc2060": r.get("gc2060")}
+                seen[code] = x
+                out.append(x)
+    out.sort(key=lambda x: (-x["n"], x["label"] != "주도 지속", -(rows[(mk, x["code"])].get("tv_chg") or 0)))
+    return out[:60]

@@ -1134,3 +1134,37 @@ def industry_map(codes: list[str]) -> dict:
         log.warning("국내 소분류 업종을 받지 못함 (네이버 모바일·PC 모두 실패) → %s", "지난 캐시" if mp else "DART 업종(KSIC)으로 대체")
         src = cache.get("src", "캐시") if mp else None
     return {"map": mp, "src": src, "n": len(mp)}
+
+
+def kr_listing() -> dict:
+    """코스피·코스닥 전 종목 {코드: {name, market, mcap, per, roe}} — 섹터 탭 보정 파일의 종목명 → 코드 변환용 (7일 캐시)."""
+    from util import now_kst, read_json, write_json
+    path = os.path.join(C.STATE_DIR, "kr_listing.json")
+    cache = read_json(path, {}) or {}
+    if cache.get("items") and (pd.Timestamp(now_kst().date()) - pd.Timestamp(cache.get("date", "2000-01-01"))).days < 7:
+        return cache["items"]
+    s, items = session(), {}
+    for market in ("KOSPI", "KOSDAQ"):
+        for page in range(1, 31):
+            try:
+                j = s.get(f"https://m.stock.naver.com/api/stocks/marketValue/{market}", params={"page": page, "pageSize": 100},
+                          headers={"Referer": "https://m.stock.naver.com/"}, timeout=20).json()
+            except Exception:  # noqa: BLE001
+                break
+            got = j.get("stocks") or j.get("result") or []
+            if not got:
+                break
+            for it in got:
+                code = (it.get("itemCode") or it.get("reutersCode") or "")[:6]
+                if not code or it.get("stockEndType") not in (None, "stock"):
+                    continue
+                items[code] = {"name": it.get("stockName") or code, "market": market, "mcap": num(it.get("marketValue")) * 1e8,
+                               "per": num(it.get("per")), "roe": num(it.get("roe"))}
+            time.sleep(0.15)
+    if len(items) > 1500:
+        write_json(path, {"date": now_kst().strftime("%Y-%m-%d"), "items": {k: {kk: (None if vv != vv else vv) for kk, vv in v.items()}
+                                                                           for k, v in items.items()}})
+        log.info("국내 전 종목 목록 %d", len(items))
+        return items
+    log.warning("국내 전 종목 목록 수집 부족(%d) → 지난 캐시", len(items))
+    return cache.get("items") or items
