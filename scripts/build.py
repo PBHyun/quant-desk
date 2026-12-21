@@ -395,7 +395,9 @@ def collect():
         kr_sectors = {c: secs[i % len(secs)] for i, c in enumerate(kr_uni["code"])}
         earnings = {("KR", kr_uni["code"].iloc[0]): (pd.Timestamp.today() + pd.Timedelta(days=2)).strftime("%Y-%m-%d"),
                     ("US", us_uni["code"].iloc[0]): (pd.Timestamp.today() + pd.Timedelta(days=3)).strftime("%Y-%m-%d")}
-        return dict(macro=macro, macro_raw=macro_raw, kr_uni=kr_uni, kr_px=kr_px, kr_fl=kr_fl, us_uni=us_uni, us_px=us_px,
+        inds = ["반도체와반도체장비", "디스플레이장비및부품", "전기제품", "조선", "자동차부품", "제약", "화장품", "은행"]
+        kr_ind = {"map": {c: inds[(i * 7) % len(inds)] for i, c in enumerate(kr_uni["code"])}, "src": "DEMO"}
+        return dict(macro=macro, macro_raw=macro_raw, kr_uni=kr_uni, kr_px=kr_px, kr_fl=kr_fl, us_uni=us_uni, us_px=us_px, kr_ind=kr_ind,
                     us_fund=us_fund, f13=S.f13(), etf=S.etfs(), fin=fin, mode="DEMO", kr_sectors=kr_sectors, earnings=earnings,
                     kr_policy=S.kr_policy(list(kr_px.keys())), inst13=S.inst13())
 
@@ -432,6 +434,7 @@ def collect():
         kr_sectors = safe(data_kr.sectors, {}, "국내 업종") or {}
         if len(kr_sectors) < 100:
             log.warning("국내 업종 분류를 받지 못함 (KRX·네이버 모두 실패) → DART 업종코드(KSIC)로 대체")
+    kr_ind = safe(lambda: data_kr.industry_map(list(kr_px.keys())), {}, "국내 소분류 업종") or {}
     earnings = {}
     now_ts = now_kst().timestamp()
     for code, info in (us_fund or {}).items():
@@ -460,7 +463,7 @@ def collect():
         kr_policy, kr_company = {}, {}
     return dict(macro=macro, macro_raw=macro_raw, kr_uni=kr_uni, kr_px=kr_px, kr_fl=kr_fl, us_uni=us_uni, us_px=us_px,
                 us_fund=us_fund, f13=f13, etf=etf, fin=fin, mode="LIVE", kr_sectors=kr_sectors, earnings=earnings, fin_q=fin_q,
-                kr_policy=kr_policy, kr_secval=kr_secval, inst13=inst13, kr_company=kr_company)
+                kr_policy=kr_policy, kr_secval=kr_secval, inst13=inst13, kr_company=kr_company, kr_ind=kr_ind)
 
 
 def build():
@@ -974,6 +977,13 @@ def build():
 
     if d.get("kr_company"):
         write_json(os.path.join(C.DATA_DIR, "kr_company.json"), d["kr_company"])
+    # ---------- 섹터 탭: 종목 기준 업종 트래커 + 월별 업종 수익률 ----------
+    import sectors as SECT
+    sect = safe(lambda: SECT.build(ctxs, d, d.get("kr_ind")), None, "섹터 탭")
+    sect_extra = []
+    if sect:
+        sect_extra = sect.pop("_extras", [])
+        write_json(os.path.join(C.DATA_DIR, "sectors.json"), sect)
 
     # ---------- 차트 데이터 ----------
     need = {(c["market"], c["code"]) for c in ctxs}  # AI 위원회가 전 종목을 다루므로 전체 차트 생성
@@ -987,6 +997,9 @@ def build():
         for h in g.get("holdings", []):
             if h.get("ticker"):
                 need.add(("US", h["ticker"]))
+    for c in sect_extra:
+        by_key.setdefault((c["market"], c["code"]), c)
+        need.add((c["market"], c["code"]))
     n = 0
     for key in need:
         c = by_key.get(key)

@@ -990,3 +990,84 @@ def krx_mode() -> str | None:
 
 def krx_ok() -> bool:
     return krx_mode() is not None
+
+
+# ---------------- 소분류 업종 (섹터 탭) ----------------
+def _find_key(o, keys):
+    """중첩 JSON 에서 keys 중 처음 보이는 값 (응답 형식이 바뀌어도 읽히게)."""
+    if isinstance(o, dict):
+        for k in keys:
+            if o.get(k) not in (None, ""):
+                return o[k]
+        for v in o.values():
+            r = _find_key(v, keys)
+            if r not in (None, ""):
+                return r
+    elif isinstance(o, list):
+        for v in o:
+            r = _find_key(v, keys)
+            if r not in (None, ""):
+                return r
+    return None
+
+
+def industry_map(codes: list[str]) -> dict:
+    """종목코드 → 소분류 업종명 (네이버 업종 79개 수준, 30일 캐시 state/kr_industry.json).
+    순서: ① 네이버 모바일 종목 API 의 업종번호 + 업종 API 의 업종명 ② 네이버 PC 업종 페이지(sectors) ③ 캐시.
+    반환: {"map": {코드: 업종명}, "src": 출처, "n": 개수}"""
+    from util import now_kst, read_json, write_json
+    path = os.path.join(C.STATE_DIR, "kr_industry.json")
+    cache = read_json(path, {}) or {}
+    mp = dict(cache.get("map") or {})
+    fresh = cache.get("date", "")[:7] == now_kst().strftime("%Y-%m")
+    todo = [c for c in codes if not fresh or c not in mp]
+    if not todo:
+        return {"map": mp, "src": cache.get("src", "캐시"), "n": len(mp)}
+    s = session()
+    hdr = {"Referer": "https://m.stock.naver.com/"}
+    names = dict(cache.get("names") or {})
+    fails = {"n": 0}
+
+    def one(code):
+        if fails["n"] >= 15:       # 연속 실패가 많으면 이 경로는 포기
+            return code, None
+        try:
+            j = s.get(f"https://m.stock.naver.com/api/stock/{code}/integration", headers=hdr, timeout=12).json()
+            no = _find_key(j, ["industryCode", "industryNo", "upjongCode"])
+            fails["n"] = 0
+            return code, (str(no) if no not in (None, "") else None)
+        except Exception:  # noqa: BLE001
+            fails["n"] += 1
+            return code, None
+    got = {}
+    with ThreadPoolExecutor(4) as ex:
+        for code, no in ex.map(one, todo):
+            if no:
+                got[code] = no
+    for no in sorted(set(got.values()) - set(names)):
+        try:
+            j = s.get(f"https://m.stock.naver.com/api/stocks/industry/{no}", params={"page": 1, "pageSize": 1}, headers=hdr, timeout=12).json()
+            nm = _find_key(j.get("groupInfo") if isinstance(j, dict) and j.get("groupInfo") else j, ["name", "industryName", "groupName"])
+            if nm:
+                names[no] = str(nm).strip()
+        except Exception:  # noqa: BLE001
+            pass
+        time.sleep(0.1)
+    src = None
+    new = {c: names[no] for c, no in got.items() if no in names}
+    if len(new) >= len(todo) * 0.5:
+        src = "네이버 모바일 업종"
+    else:
+        pc = safe(sectors, {}, "네이버 PC 업종") or {}
+        pc = {k: v for k, v in pc.items() if not k.startswith("_")}
+        if len(pc) > 100:
+            new = {c: pc[c] for c in todo if c in pc}
+            src = "네이버 PC 업종"
+    if src:
+        mp.update(new)
+        write_json(path, {"date": now_kst().strftime("%Y-%m-%d"), "src": src, "map": mp, "names": names})
+        log.info("국내 소분류 업종 %d 종목 (%s, 이번에 %d)", len(mp), src, len(new))
+    else:
+        log.warning("국내 소분류 업종을 받지 못함 (네이버 모바일·PC 모두 실패) → %s", "지난 캐시" if mp else "DART 업종(KSIC)으로 대체")
+        src = cache.get("src", "캐시") if mp else None
+    return {"map": mp, "src": src, "n": len(mp)}
