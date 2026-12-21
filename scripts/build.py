@@ -985,6 +985,27 @@ def build():
         sect_extra = sect.pop("_extras", [])
         s_alerts = sect.pop("_alerts", [])
         write_json(os.path.join(C.DATA_DIR, "sectors.json"), sect)
+        # Macro Insight 등 다른 페이지용 요약 (종목 목록 없이 업종별 수익률·상태·대표 종목 5개)
+        def _breadth(mk):       # 시장 참여율: 20·60·120일선 위 종목 비율 (국내는 우선주·스팩 제외 전 종목)
+            import data_kr
+            xs = [x for x in sect["stocks"].values() if x["mk"] == mk and x.get("abv")
+                  and (mk != "KR" or data_kr._is_common_stock(x.get("name") or "", x["code"]))]
+            out = {}
+            for i, n in ((2, 20), (3, 60), (4, 120)):
+                v = [x["abv"][i] for x in xs if x["abv"][i] is not None]
+                out[str(n)] = {"above": sum(v), "total": len(v)}
+            return out
+        def _slim(mk, g):
+            st = [sect["stocks"].get(f"{mk}:{c}") for c in g.get("codes", [])[:5]]
+            return {k: g.get(k) for k in ("name", "n", "mcap", "r1", "r5", "r10", "r20", "r60", "r120", "ytd", "label", "top5",
+                                          "up20", "near_hi", "tv_chg", "opm", "per", "f20", "i20", "monthly", "pos")} | \
+                {"top": [{"code": x["code"], "name": x["name"], "r20": x.get("r20"), "mcap": x.get("mcap")} for x in st if x]}
+        write_json(os.path.join(C.DATA_DIR, "sectors_summary.json"), {
+            "asof": sect["asof"], "cur": sect["cur"], "src": "Quant Desk 종목 기준 대·소분류",
+            "markets": {mk: {"bench": M["bench"], "n": M["n"], "breadth": _breadth(mk),
+                             "levels": [{"key": L["key"], "name": L["name"], "src": L.get("src"), "groups": [_slim(mk, g) for g in L["groups"]]}
+                                        for L in M["levels"]]} for mk, M in sect["markets"].items()},
+            "news": {k: v for k, v in (sect.get("news") or {}).items() if k in ("asof", "themes", "newkw")}})
         if s_alerts:     # 섹터 상태 변화 알림 → 모의매매 알림과 같은 기록·메일 경로
             import notify
             recent = notify.record(s_alerts)

@@ -668,6 +668,25 @@ function renderSector() {
       <div class="tablewrap" style="max-height:${UI.candAll ? 'none' : '420px'};overflow:auto"><table><thead><tr><th class="l">종목 · 속한 업종</th><th>업종 상태</th><th>현재가</th><th>20일</th><th class="l">조건</th></tr></thead><tbody>${C.map(cRow).join('')}</tbody></table></div>
       <div class="small dim">'주도 지속'·'신규 부상' 소분류·테마 안에서 ① 52주 고점 5% 이내 ② 거래대금 최근 5일 평균이 20일 평균보다 50% 이상 ③ 정배열(5>10>20>60>120) 또는 전환 직전(최근 10거래일 안에 5일선이 20일선, 또는 20일선이 60일선을 위로 돌파 + 현재가가 20일선 위)${SC.mk === 'KR' ? ' ④ 외국인+기관 5일 순매수 합계 플러스' : ''}. 전부 맞으면 후보, ③은 맞고 하나만 빠지면 근접. 매수 신호가 아니라 관찰 목록입니다.</div></div>`
     : `<div class="note small" style="margin-bottom:12px">오늘의 주도주 후보 없음 — '주도 지속'·'신규 부상' 업종 안에 52주 고점 근접·거래대금 증가·정배열(또는 전환 직전) 조건을 함께 맞춘 종목이 없습니다.</div>`;
+  const NW = S.news, thL = M.levels.find(l => l.key === 'theme');
+  const newsH = SC.mk === 'KR' && NW?.themes?.length ? (() => {
+    const top = NW.themes.slice(0, UI.newsAll ? 40 : 8);
+    const row = x => { const g = thL?.groups.find(gg => gg.name === x.name), mx = Math.max(1, ...(x.trend || [1]));
+      return `<div style="border-top:1px solid var(--line);padding:8px 0">
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><b style="cursor:pointer" onclick="${g ? `secGroup('KR','theme',${esc(JSON.stringify(x.name))})` : ''}">${esc(x.name)}</b>
+          ${x.spike ? '<span class="tag" style="color:var(--warn);border-color:var(--warn)">기사 급증</span>' : ''}${g ? lblTag(g.label) : ''}
+          <span class="small">오늘 기사 <b>${x.n}</b>건${isNum(x.avg7) ? ` <span class="dim">(7일 평균 ${x.avg7})</span>` : ''}</span>
+          <span style="display:inline-flex;gap:1px;align-items:end;height:16px" title="최근 14일 기사 수">${(x.trend || []).map(v => `<i style="display:inline-block;width:4px;height:${Math.max(2, v / mx * 16)}px;background:var(--accent);opacity:.7"></i>`).join('')}</span>
+          ${g ? `<span class="small">테마 1일 ${pc1(g.r1)} · 5일 ${pc1(g.r5)} · 20일 ${pc1(g.r20)}</span>` : ''}</div>
+        ${x.stocks.length ? `<div style="margin:4px 0">${x.stocks.map(st => `<span class="tag" style="cursor:pointer" onclick="stockView('KR','${st.code}')">${esc(st.name)} ${st.n}</span>`).join('')}</div>` : ''}
+        <div class="small">${x.heads.slice(0, 3).map(h => `<div>· <a href="${esc(h.link || '#')}" target="_blank" rel="noopener">${esc(h.title)}</a> <span class="dim">${esc(h.source || '')} ${esc(h.time || '')}</span></div>`).join('')}</div></div>`; };
+    const nk = (NW.newkw || []).slice(0, 12);
+    return `<div class="card" style="margin-bottom:12px"><h3>뉴스로 본 관심 섹터 <span class="small muted">구글 뉴스 최근 1일 ${NW.n_articles}건 · ${esc(NW.asof)} · 기사 수 많은·급증한 테마 순</span></h3>
+      ${top.map(row).join('')}
+      ${NW.themes.length > 8 ? `<button class="icon-btn" style="font-size:12px;margin-top:6px" onclick="UI.newsAll=!UI.newsAll;renderSector()">${UI.newsAll ? '접기' : `전체 ${NW.themes.length}개 테마 보기`}</button>` : ''}
+      ${nk.length ? `<div style="margin-top:10px"><b class="small">새 테마 키워드</b> <span class="small dim">기사 제목의 '○○ 관련주·수혜주·테마주' 중 기존 테마에 없는 것 — 반복되면 themes.txt 에 테마로 추가해 보세요</span>
+        <div style="margin-top:4px">${nk.map(k => `<details style="display:inline-block;margin:2px 4px 2px 0;vertical-align:top"><summary class="tag" style="cursor:pointer">${esc(k.kw)} ${k.n}${k.days > 1 ? ` · ${k.days}일째` : ''}</summary><div class="small" style="max-width:420px">${k.heads.map(h => `<div>· <a href="${esc(h.link || '#')}" target="_blank" rel="noopener">${esc(h.title)}</a></div>`).join('')}</div></details>`).join('')}</div></div>` : ''}
+      <div class="small dim" style="margin-top:6px">출처: Macro Insight 상위 뉴스 + 구글 뉴스 검색(특징주·관련주·테마별 키워드). 제목에 테마 키워드(config/news_keywords.txt)나 종목명이 들어간 기사를 셉니다 — 호재·악재 판단은 하지 않음. 급증 = 5건 이상이면서 7일 평균의 3배 이상(알림 발송).${(NW.errors || []).length ? ' · 수집 오류: ' + NW.errors.map(esc).join(', ') : ''}</div></div>`; })() : '';
   const miss = SC.mk === 'KR' && (M.fix_miss || []).length ? `<details class="note small" style="margin-bottom:8px"><summary>소분류 보정·테마 파일에서 못 찾은 종목 <b>${M.fix_miss.length}개</b> — 눌러서 보기 (정확한 상장 종목명이나 코드로 고쳐 주세요)</summary><div style="margin-top:4px">${M.fix_miss.map(esc).join(' · ')}</div></details>` : '';
   // 월별 순위표: 달마다 1등 → 꼴등 순서로
   const nTop = SC.all ? 999 : 10, hl = SC.hl;
@@ -686,7 +705,7 @@ function renderSector() {
       <input placeholder="업종·종목 검색" value="${esc(SC.q)}" oninput="SC.q=this.value;clearTimeout(window._sq);window._sq=setTimeout(()=>{renderSector();const e=document.querySelector('#app input');e&&(e.focus(),e.setSelectionRange(e.value.length,e.value.length))},300)" style="width:160px">
       <select onchange="SC.sort=this.value;renderSector()">${[['r20', '20일 수익률'], ['r5', '5일'], ['r60', '60일'], ['ytd', '연초 이후'], ['label', '주도 상태'], ['near_hi', '52주 고점 근접'], ['tv_chg', '거래대금 증가'], ['mcap', '시총']].map(([k, n]) => `<option value="${k}" ${SC.sort === k ? 'selected' : ''}>${n} 순</option>`).join('')}</select></div>
     <div class="small dim" style="margin-bottom:8px">분류: ${esc(L.src || '')} · 업종 수익률 = 시총 가중${L.key === 'theme' ? ' (테마는 동일 비중)' : ''} · 행을 누르면 종목별 시총·영업이익률·PER·5/10/20/60/120일 추이</div>
-    ${miss}${candH}
+    ${miss}${newsH}${candH}
     ${tbl}
     <div class="section" style="margin-top:18px"><h2>월별 ${esc(L.name)} 수익률</h2><span class="small muted">주도 섹터인지, 한 달 반짝한 테마인지 보는 표 · * = 이번 달(진행 중)</span></div>
     <div class="controls"><div class="seg">${years.map(y => btn('yr', y, y + '년', y === yr)).join('')}</div>
@@ -1454,11 +1473,30 @@ function qdSignals() {   // Quant Desk 신호 종목 (시장|코드 → [전략�
 function mmTone(t) { const x = TONE[t] || TONE.flat; return `<span class="tag" style="color:${x[1]};border-color:${x[1]}">${x[0]}</span>`; }
 function heatBg(v, mx) { if (v == null) return ''; const a = Math.min(.45, Math.abs(v) / (mx || 10) * .45 + .05); return `background:${v >= 0 ? `rgba(255,77,94,${a})` : `rgba(61,139,255,${a})`}`; }
 
+/* 시황 탭 '섹터별 강세' — ETF 대신 종목 기준 대·소분류 (섹터 탭과 같은 sectors.json) */
+async function sectorBlock() {
+  await ensureSect();
+  let hs = '';
+  if (D.sect?.markets) {
+    const lv = UI.mmLv || 'big';
+    hs = `<div class="controls"><div class="seg">${[['big', '대분류'], ['ind', '소분류'], ['theme', '테마']].map(([k, n]) => `<button class="${lv === k ? 'on' : ''}" onclick="UI.mmLv='${k}';renderMM()">${n}</button>`).join('')}</div><span class="small muted">20일 수익률 순 · 행을 누르면 종목별 현황</span></div><div class="grid g2" style="align-items:start">`;
+    for (const MK of ['KR', 'US']) {
+      const M2 = D.sect.markets[MK]; if (!M2) continue;
+      const L = M2.levels.find(l => l.key === lv) || M2.levels[0], B2 = M2.bench || {};
+      const gs = [...L.groups].sort((a, b) => (b.r20 ?? -9) - (a.r20 ?? -9)), show = UI.mmAll ? gs : gs.slice(0, 12);
+      const cols = [['r1', '1일'], ['r5', '5일'], ['r20', '20일'], ['r60', '60일'], ['ytd', '연초']];
+      hs += `<div class="card"><h3>${MK === 'US' ? '<span class="mk us">US</span> 미국' : '<span class="mk kr">KR</span> 국내'} ${esc(L.name)} <span class="small muted">${L.groups.length}개 · 시장 20일 ${pct(B2.r20)}</span></h3><div class="tablewrap" style="border:0"><table><thead><tr><th class="l">${esc(L.name)}</th>${cols.map(([, n]) => `<th>${n}</th>`).join('')}</tr></thead><tbody>
+        ${show.map(g => `<tr onclick="secGroup('${MK}','${L.key}',${esc(JSON.stringify(g.name))})"><td class="l"><b>${esc(g.name)}</b> ${lblTag(g.label)} <span class="dim small">${g.n}</span></td>${cols.map(([k]) => `<td class="num" style="${heat(g[k], k === 'r1' ? 0.04 : k === 'r5' ? 0.08 : k === 'r20' ? 0.15 : k === 'r60' ? 0.25 : 0.4)}">${pc1(g[k])}</td>`).join('')}</tr>`).join('')}</tbody></table></div></div>`;
+    }
+    hs += `</div><div style="margin-top:6px"><button class="icon-btn" style="font-size:12px" onclick="UI.mmAll=!UI.mmAll;renderMM()">${UI.mmAll ? '상위 12개만' : '전체 보기'}</button> <a class="icon-btn" style="font-size:12px;text-decoration:none" href="#sector">섹터 탭에서 월별 순위·주도주 후보 보기 →</a></div>`;
+  } else hs = '<div class="empty">섹터 자료(sectors.json)를 불러오지 못했습니다.</div>';
+  return sec('sector', '섹터별 강세', 'ETF가 아니라 종목을 업종으로 묶어 계산 (국내 코스피·코스닥 전 종목 / 미국 S&P500·나스닥) · 업종 수익률 시총 가중, 테마는 동일 비중', hs);
+}
 async function renderMM() {
   const box = $('#mmwrap'); if (!box) return;
   const M = await mmLoad();
   if (!$('#mmwrap')) return;
-  if (!M) { box.innerHTML = `<div class="note">Macro Insight 데이터(경제지표·섹터·일정)를 불러오지 못했습니다. <a href="${MM_SITE}" target="_blank">Macro Insight 열기</a></div>`; return; }
+  if (!M) { const sb = await sectorBlock(); if (!$('#mmwrap')) return; box.innerHTML = `<div class="note">Macro Insight 데이터(경제지표·심리·일정)를 불러오지 못했습니다. <a href="${MM_SITE}" target="_blank">Macro Insight 열기</a></div>` + sb; return; }
   const S = M.macro_summary || {}, sig = qdSignals();
   document.querySelectorAll('.mmdup').forEach(e => e.remove());
   let h = `<div class="card"><div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center"><span class="tag" style="color:var(--up);border-color:var(--up)">금리↑ 요인 ${S.hawk ?? '-'}</span><span class="tag" style="color:var(--down);border-color:var(--down)">금리↓ 요인 ${S.dove ?? '-'}</span><span class="tag">중립 ${S.flat ?? '-'}</span></div>
@@ -1472,20 +1510,7 @@ async function renderMM() {
     ${m.next ? `<div class="small" style="margin-top:3px">다음 발표 <b>${fd(m.next.date)} ${esc(m.next.time)}</b>${m.next.fc ? ` · 예상 <b>${esc(m.next.fc)}</b>` : ''}</div>` : ''}
     ${spark((m.series || []).slice(-60), 60)}</div>`).join('')}</div>`;
   h = sec('econ', '경제지표', `Macro Insight ${esc((M.updated || '').slice(0, 16).replace('T', ' '))} 수집 · 규칙 기반 참고용 해석 · <a href="${MM_SITE}#macro" target="_blank">자세히 →</a>`, h);
-  // 섹터
-  let hs = `<div class="grid g2" style="align-items:start">`;
-  for (const mk of ['us', 'kr']) {
-    const X = (M.sectors || {})[mk]; if (!X || !X.items) continue;
-    const cols = [['w1', '1주'], ['m1', '1개월'], ['m3', '3개월'], ['m6', '6개월'], ['y1', '1년']], mx = {};
-    cols.forEach(([k]) => mx[k] = Math.max(...X.items.map(i => Math.abs(i[k] ?? 0)), 1));
-    const items = [...X.items].sort((a, b) => a.ticker === X.bench ? -1 : b.ticker === X.bench ? 1 : (b.m1 ?? -1e9) - (a.m1 ?? -1e9));
-    const MK = mk === 'us' ? 'US' : 'KR';
-    hs += `<div class="card"><h3>${mk === 'us' ? '<span class="mk us">US</span> 미국 섹터' : '<span class="mk kr">KR</span> 한국 섹터'} <span class="small muted">${fd(X.asof)} 종가</span></h3><div class="tablewrap" style="border:0"><table><thead><tr><th class="l">섹터</th>${cols.map(([, n]) => `<th>${n}</th>`).join('')}</tr></thead><tbody>
-      ${items.map(it => { const flag = (it.holdings || []).some(x => sig[MK + '|' + x.symbol]);
-        return `<tr onclick="mmSector('${mk}','${esc(it.ticker)}')"><td class="l"><b>${esc(it.name)}</b>${flag ? ' <b style="color:var(--warn)">⚑</b>' : ''} <span class="dim small">${esc(it.ticker)}</span></td>${cols.map(([k]) => `<td class="num" style="${heatBg(it[k], mx[k])}">${it[k] == null ? '-' : (it[k] > 0 ? '+' : '') + it[k].toFixed(1) + '%'}</td>`).join('')}</tr>`; }).join('')}</tbody></table></div></div>`;
-  }
-  hs += `</div>`;
-  h += sec('sector', '섹터별 강세', '섹터 ETF 수익률 · 1개월 순 · 행을 누르면 구성 상위 5종목 · <b style="color:var(--warn)">⚑</b> = Quant Desk 매수·관심 신호 종목 포함', hs);
+  h += await sectorBlock();
   // 심리
   h += sec('sent', '시장 심리', '전일 · 1주 · 1개월 · 1년 전과 비교', `<div class="grid gcards">${(M.sentiment || []).map((s, i) => `<div class="card click mcard" onclick="mmSent(${i})">
     <div class="t"><span>${esc(s.name)}</span><span class="dim">${fd(s.date)}</span></div><div class="v">${s.now == null ? '-' : s.scale === 'vix' ? s.now.toFixed(2) : s.now} <span class="small muted">${esc(s.label || '')}</span></div>

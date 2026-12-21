@@ -228,6 +228,7 @@ def _stock_row(c: dict, d: dict) -> dict:
     prev_year = cl[cl.index.year < cl.index[-1].year]
     r["ytd"] = _f(px / prev_year.iloc[-1] - 1) if len(prev_year) else None
     mas = [float(cl.tail(n).mean()) if len(cl) >= n else None for n in HORIZONS]
+    r["abv"] = [None if m is None else int(px > m) for m in mas]       # 5·10·20·60·120일선 위 여부 (시장 참여율 계산용)
     if all(m is not None for m in mas):
         r["ma_n"] = int(sum(px > m for m in mas))          # 현재가가 위에 있는 이평선 수 (0~5)
         r["ma"] = "정배열" if all(mas[i] > mas[i + 1] for i in range(4)) else "역배열" if all(mas[i] < mas[i + 1] for i in range(4)) else "혼조"
@@ -612,6 +613,13 @@ def build(ctxs: list[dict], d: dict, kr_ind: dict | None) -> dict:
             out["markets"][mk]["fix_miss"] = fix_miss
     write_json(STATE, saved)
     out["_alerts"] = label_alerts(out, d.get("mode"))
+    # 뉴스로 본 관심 섹터 (테마별 구글 뉴스 매칭)
+    import news_themes
+    names = {code: r["name"] for (mk_, code), r in rows.items() if mk_ == "KR"}
+    nw = safe(lambda: news_themes.build([{"name": t["name"], "codes": t["codes"]} for t in themes], names, d.get("mode")), {}, "뉴스 관심 섹터") or {}
+    out["_alerts"] += nw.pop("_alerts", [])
+    if nw:
+        out["news"] = nw
     out["stocks"] = {f"{mk}:{c}": r for (mk, c), r in rows.items()}
     out["_extras"] = extras + market          # build.py 가 차트 JSON 을 쓰고 뺌 (sectors.json 에는 안 들어감)
     log.info("섹터 탭: %s", {mk: [(lv["key"], len(lv["groups"])) for lv in v["levels"]] for mk, v in out["markets"].items()})
