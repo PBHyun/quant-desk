@@ -51,8 +51,12 @@ jobs:
           mkdir -p state
           git add state/
           git diff --cached --quiet || git commit -m "state: $(date -u +'%Y-%m-%d %H:%M') UTC"
-          git pull --rebase --autostash || true
-          git push || echo "push skipped"
+          # 다른 실행·커밋이 먼저 state 를 올렸으면, 충돌 난 state 파일은 이번 실행 결과(가장 최신)를 남김
+          for i in 1 2 3; do
+            git pull --rebase --autostash -X theirs && git push && break
+            git rebase --abort 2>/dev/null || true
+            sleep 5
+          done || echo "push skipped"
       - uses: actions/upload-pages-artifact@v3
         with:
           path: docs
