@@ -1000,6 +1000,41 @@ def build():
             return {k: g.get(k) for k in ("name", "n", "mcap", "r1", "r5", "r10", "r20", "r60", "r120", "ytd", "label", "top5",
                                           "up20", "near_hi", "tv_chg", "opm", "per", "f20", "i20", "monthly", "pos")} | \
                 {"top": [{"code": x["code"], "name": x["name"], "r20": x.get("r20"), "mcap": x.get("mcap")} for x in st if x]}
+        # 아침 알림용 한 묶음 (state 에도 저장 → 예약 작업이 저장소에서 바로 읽음)
+        def _brief():
+            nw = sect.get("news") or {}
+            st_ = sect["stocks"]
+            def cands(mk, k=10):
+                cs = (sect["markets"].get(mk) or {}).get("cands") or []
+                out_ = []
+                for c in cs[:k]:
+                    x = st_.get(f"{mk}:{c['code']}") or {}
+                    out_.append({"name": x.get("name"), "code": c["code"], "group": c["group"], "label": c["label"], "full": c.get("full"),
+                                 "r20": x.get("r20"), "off_hi": x.get("off_hi"), "tv_chg": x.get("tv_chg"), "align": c.get("align"),
+                                 "f5i5": (x.get("f5") or 0) + (x.get("i5") or 0) if mk == "KR" else None})
+                return out_
+            lead = []
+            for mk, M in sect["markets"].items():
+                for L in M["levels"]:
+                    if L["key"] == "big":
+                        continue
+                    for g in L["groups"]:
+                        if g.get("label") in ("주도 지속", "신규 부상") or (g.get("top5") or 0) >= 3:
+                            lead.append({"mk": mk, "level": L["name"], "name": g["name"], "label": g.get("label"), "top5": g.get("top5"),
+                                         "r5": g.get("r5"), "r20": g.get("r20"), "ytd": g.get("ytd")})
+            lead.sort(key=lambda x: -(x["r20"] or -9))
+            return {"asof": sect["asof"], "site": "https://pbhyun.github.io/quant-desk/#sector",
+                    "news_spike": [{k: x.get(k) for k in ("name", "n", "avg7", "tone")} | {"head": (x["heads"] or [{}])[0].get("title")}
+                                   for x in nw.get("themes", []) if x.get("spike")],
+                    "news_top": [{k: x.get(k) for k in ("name", "n", "avg7", "tone")} | {"heads": [h["title"] for h in x["heads"][:2]]}
+                                 for x in nw.get("themes", [])[:6]],
+                    "newkw": [{"kw": k["kw"], "n": k["n"], "days": k.get("days"), "cands": [c["name"] for c in k.get("cands", [])[:5]]}
+                              for k in nw.get("newkw", [])[:8]],
+                    "cands_kr": cands("KR"), "cands_us": cands("US", 5), "lead": lead[:12],
+                    "alerts": [a for a in s_alerts]}
+        br = _brief()
+        write_json(os.path.join(C.DATA_DIR, "brief.json"), br)
+        write_json(os.path.join(C.STATE_DIR, "brief.json"), br)
         write_json(os.path.join(C.DATA_DIR, "sectors_summary.json"), {
             "asof": sect["asof"], "cur": sect["cur"], "src": "Quant Desk 종목 기준 대·소분류",
             "markets": {mk: {"bench": M["bench"], "n": M["n"], "breadth": _breadth(mk),

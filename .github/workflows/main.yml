@@ -2,7 +2,7 @@ name: update-dashboard
 
 on:
   schedule:
-    - cron: "20 22 * * 0-4"   # 평일 07:20 KST
+    - cron: "40 21 * * 0-4"   # 평일 06:40 KST (전 종목 섹터 계산으로 45분 걸려 08시 알림 전에 끝나게)
     - cron: "20 9 * * 1-5"    # 평일 18:20 KST
   workflow_dispatch: {}
 
