@@ -42,7 +42,7 @@ jobs:
           from util import session
           import llm_committee as L
           key = os.environ["ANTHROPIC_API_KEY"]
-          a = L.AGENTS[0]
+          a = list(L.AGENTS)[0]
           snap = "삼성전자 (KR) 현재가 100,000\n최근 4개 기간 매출 성장 10%, 영업이익률 15%, ROE 12%"
           r = session().post("https://api.anthropic.com/v1/messages", timeout=60, headers={
               "x-api-key": key, "anthropic-version": "2023-06-01", "content-type": "application/json"},
