@@ -28,3 +28,25 @@ jobs:
               except urllib.error.HTTPError as e:
                   print(f"[{label}] 실패 HTTP", e.code, "· 모델", model, "·", e.read().decode()[:400])
           PY
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Same request as the build (util.session + committee prompt)
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+        run: |
+          pip install -q requests urllib3 >/dev/null
+          cd scripts && python3 - <<'PY'
+          import os, json
+          from util import session
+          import llm_committee as L
+          key = os.environ["ANTHROPIC_API_KEY"]
+          a = L.AGENTS[0]
+          snap = "삼성전자 (KR) 현재가 100,000\n최근 4개 기간 매출 성장 10%, 영업이익률 15%, ROE 12%"
+          r = session().post("https://api.anthropic.com/v1/messages", timeout=60, headers={
+              "x-api-key": key, "anthropic-version": "2023-06-01", "content-type": "application/json"},
+              json={"model": L.MODEL, "max_tokens": 400, "system": L.PERSONA[a] + L.RULES, "messages": [{"role": "user", "content": snap}]})
+          print("HTTP", r.status_code)
+          print(r.text[:1200])
+          PY
