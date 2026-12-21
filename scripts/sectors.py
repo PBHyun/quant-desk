@@ -191,6 +191,32 @@ def _group_monthly(me: pd.DataFrame, codes: list[str], mcap: dict, equal: bool) 
     return out
 
 
+def _month_flows(ctxs: list[dict]) -> dict:
+    """국내 종목별 월별 외국인·기관 순매수 금액 {코드: {YYYY-MM: [외국인, 기관]}} (금액 없으면 수량 × 종가)."""
+    out = {}
+    for c in ctxs:
+        fl = c.get("flows")
+        if fl is None or not len(fl):
+            continue
+        cl = c["df"]["close"].astype(float)
+        def amt(a, q):
+            if a in fl and fl[a].notna().sum() >= 10:
+                return fl[a].fillna(0)
+            if q in fl:
+                return (fl[q].fillna(0) * cl.reindex(fl.index).ffill()).fillna(0)
+            return None
+        fa, ia = amt("foreign_amt", "foreign"), amt("inst_amt", "inst")
+        if fa is None:
+            continue
+        idx = pd.to_datetime(fa.index)
+        per = idx.to_period("M").astype(str)
+        fm = pd.Series(fa.values, index=per).groupby(level=0).sum()
+        im = pd.Series(ia.values, index=per).groupby(level=0).sum() if ia is not None else fm * 0
+        first = per[0]        # 첫 달은 중간부터 기록됐을 수 있어 제외
+        out[c["code"]] = {m: [float(fm[m]), float(im.get(m, 0))] for m in fm.index if m != first or idx[0].day <= 3}
+    return out
+
+
 def _labels(series: dict, months: list[str], cur: str, ranks: dict, bench: dict) -> dict:
     """주도 지속 / 신규 부상 / 반짝 후 이탈 / 꾸준한 강세 — 월별 순위(그룹 내 백분위, 1=1등) 기준 규칙."""
     comp = [m for m in months if m < cur]
@@ -258,6 +284,7 @@ def build(ctxs: list[dict], d: dict, kr_ind: dict | None) -> dict:
         mcap = {c["code"]: rows[(mk, c["code"])]["mcap"] for c in cs}
         uni = [c["code"] for c in cs if not c.get("extra")]
         bench = _group_monthly(me, uni, mcap, False)
+        mflow = _month_flows(cs) if mk == "KR" else {}
         sb = saved.setdefault(mk, {})
         keep_from = sorted(me.index)[-2] if len(me) >= 2 else cur      # 최근 2개월만 다시 계산
         b_old = sb.setdefault("_bench", {})
@@ -309,6 +336,17 @@ def build(ctxs: list[dict], d: dict, kr_ind: dict | None) -> dict:
                 if mk == "KR":
                     st["f20"] = _f(sum(x.get("f20") or 0 for x in rs), 0)
                     st["i20"] = _f(sum(x.get("i20") or 0 for x in rs), 0)
+                    # 월별 외국인·기관 순매수 합계 (확정 월 고정, 최근 2개월만 재계산 — 수익률과 같은 규칙)
+                    fnew = {}
+                    for c in codes:
+                        for m, (fv, iv) in (mflow.get(c) or {}).items():
+                            x = fnew.setdefault(m, [0.0, 0.0])
+                            x[0] += fv; x[1] += iv
+                    fs = sb.setdefault("_flow", {}).setdefault(key, {})
+                    fo = {} if key == "theme" else fs.get(g, {})
+                    fo.update({m: [round(v[0]), round(v[1])] for m, v in fnew.items() if m >= keep_from or m not in fo})
+                    fs[g] = dict(sorted(fo.items()))
+                    st["mflow"] = fs[g]
                 gl.append(st)
             # 월별 순위 백분위 (1 = 그 달 1등) → 주도/반짝 판정
             months = sorted({m for g in gl for m in g["monthly"]})
@@ -328,6 +366,7 @@ def build(ctxs: list[dict], d: dict, kr_ind: dict | None) -> dict:
         out["markets"][mk] = {"levels": levels, "bench": {"monthly": bench, **bench_now},
                               "n": len(uni), "n_extra": len(cs) - len(uni)}
     write_json(STATE, saved)
+    out["_alerts"] = label_alerts(out, d.get("mode"))
     out["stocks"] = {f"{mk}:{c}": r for (mk, c), r in rows.items()}
     out["_extras"] = extras          # build.py 가 차트 JSON 을 쓰고 뺌 (sectors.json 에는 안 들어감)
     log.info("섹터 탭: %s", {mk: [(lv["key"], len(lv["groups"])) for lv in v["levels"]] for mk, v in out["markets"].items()})
@@ -342,3 +381,45 @@ def _src(mk, key, kr_ind):
     if key == "big":
         return "KRX 업종 (없으면 DART 표준산업분류)"
     return (kr_ind or {}).get("src") or "수집 실패 — 다음 실행에 재시도"
+
+
+LABEL_STATE = os.path.join(C.STATE_DIR, "sector_labels.json")
+ALERT_ON = ("신규 부상", "반짝 후 이탈")
+ALERT_QUIET_DAYS = 14        # 같은 업종·같은 상태는 14일 안에 다시 알리지 않음 (월중 순위가 오락가락할 때 반복 방지)
+
+
+def label_alerts(out: dict, mode: str | None) -> list[dict]:
+    """소분류·테마의 상태가 '신규 부상' / '반짝 후 이탈'로 바뀌면 알림 (평일 08시 알림·메일과 같은 경로)."""
+    prev = read_json(LABEL_STATE, {}) or {}
+    today = now_kst().strftime("%Y-%m-%d")
+    cur, lines = {}, {lb: [] for lb in ALERT_ON}
+    for mk, M in out["markets"].items():
+        for lv in M["levels"]:
+            if lv["key"] == "big":
+                continue
+            for g in lv["groups"]:
+                k = f"{mk}|{lv['key']}|{g['name']}"
+                old = (prev.get("labels") or {}).get(k, {})
+                rec = {"label": g.get("label", ""), "alerted": old.get("alerted", {})}
+                lb = rec["label"]
+                if lb in ALERT_ON and old.get("label") != lb and prev.get("labels") is not None:
+                    last = rec["alerted"].get(lb)
+                    if not last or (pd.Timestamp(today) - pd.Timestamp(last)).days >= ALERT_QUIET_DAYS:
+                        rec["alerted"][lb] = today
+                        tag = ("KR" if mk == "KR" else "US") + (" 테마" if lv["key"] == "theme" else "")
+                        lines[lb].append(f"[{tag}] {g['name']} · 20일 {_pp(g.get('r20'))} · 연초 {_pp(g.get('ytd'))} · "
+                                         f"상위권 {g.get('topq12')}/{g.get('n12')}개월 (이전 상태: {old.get('label') or '없음'})")
+                cur[k] = rec
+    write_json(LABEL_STATE, {"date": today, "labels": cur})
+    if mode != "LIVE":
+        return []
+    al = []
+    for lb, ls in lines.items():
+        if ls:
+            al.append({"ts": today, "kind": "sector", "level": "warn" if lb == "반짝 후 이탈" else "info",
+                       "title": f"[섹터] {lb} {len(ls)}개 업종", "lines": ls})
+    return al
+
+
+def _pp(v):
+    return "-" if v is None else f"{v * 100:+.1f}%"

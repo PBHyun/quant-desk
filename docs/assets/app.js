@@ -623,6 +623,7 @@ async function viewSector() {
 }
 function renderSector() {
   const S = D.sect;
+  if (SC.mk !== 'KR' && SC.mode === 'flow') SC.mode = 'ret';
   if (!S?.markets) { $('#app').innerHTML = '<div class="empty">섹터 자료는 다음 정기 실행부터 생성됩니다.</div>'; return; }
   const M = S.markets[SC.mk] || Object.values(S.markets)[0], L = M.levels.find(l => l.key === SC.lv) || M.levels[0];
   const btn = (k, v, t, on) => `<button class="${on ? 'on' : ''}" onclick="SC.${k}=${typeof v === 'string' ? `'${v}'` : v};renderSector()">${t}</button>`;
@@ -642,13 +643,18 @@ function renderSector() {
   // 월별 히트맵
   const allM = [...new Set(L.groups.flatMap(g => Object.keys(g.monthly || {})))].sort(), years = [...new Set(allM.map(m => m.slice(0, 4)))];
   const yr = SC.yr && years.includes(SC.yr) ? SC.yr : years[years.length - 1], ms = allM.filter(m => m.slice(0, 4) === yr);
-  const cell = (g, m) => { const v = g.monthly?.[m], b = B.monthly?.[m]; if (!isNum(v)) return '<td class="num dim">-</td>';
+  const fsum = (g, m) => { const x = g.mflow?.[m]; return x ? x[0] + x[1] : null; };
+  const fmx = Math.max(1, ...L.groups.flatMap(g => Object.values(g.mflow || {}).map(x => Math.abs(x[0] + x[1]))));
+  const cell = (g, m) => { const v = g.monthly?.[m], b = B.monthly?.[m];
+    if (SC.mode === 'flow') { const f = fsum(g, m); return isNum(f) ? `<td class="num" style="${heatBg(f / fmx * 10, 6)}" title="${esc(g.name)} ${m}: 외국인 ${Math.round(g.mflow[m][0] / 1e8).toLocaleString()}억 · 기관 ${Math.round(g.mflow[m][1] / 1e8).toLocaleString()}억 · 수익률 ${pct(v)}">${f > 0 ? '+' : ''}${Math.round(f / 1e8).toLocaleString('ko-KR')}${m === S.cur ? '<sup class="dim">*</sup>' : ''}</td>` : '<td class="num dim">-</td>'; }
+    if (!isNum(v)) return '<td class="num dim">-</td>';
     const r = g.rank?.[m], x = SC.mode === 'ex' && isNum(b) ? v - b : v, top = isNum(r) && r >= 0.75;
     const txt = SC.mode === 'rank' ? (isNum(r) ? Math.round((1 - r) * (L.groups.length - 1)) + 1 + '위' : '-') : `${x > 0 ? '+' : ''}${(x * 100).toFixed(1)}`;
-    return `<td class="num" style="${SC.mode === 'rank' ? (isNum(r) ? heatBg((r - 0.5) * 20, 10) : '') : heat(x, 0.12)};${top ? 'font-weight:800;box-shadow:inset 0 0 0 2px var(--warn)' : ''}" title="${esc(g.name)} ${m}: ${pct(v)} (시장 ${pct(b)})${isNum(r) ? ' · 상위 ' + Math.round((1 - r) * 100) + '%' : ''}">${txt}${m === S.cur ? '<sup class="dim">*</sup>' : ''}</td>`; };
+    const fl = fsum(g, m), both = top && isNum(fl) && fl > 0;
+    return `<td class="num" style="${SC.mode === 'rank' ? (isNum(r) ? heatBg((r - 0.5) * 20, 10) : '') : heat(x, 0.12)};${top ? 'font-weight:800;box-shadow:inset 0 0 0 2px var(--warn)' : ''}" title="${esc(g.name)} ${m}: ${pct(v)} (시장 ${pct(b)})${isNum(r) ? ' · 상위 ' + Math.round((1 - r) * 100) + '%' : ''}${isNum(fl) ? ' · 외+기 ' + Math.round(fl / 1e8).toLocaleString() + '억' : ''}">${both ? '<span style="color:var(--warn)">◆</span>' : ''}${txt}${m === S.cur ? '<sup class="dim">*</sup>' : ''}</td>`; };
   const mgs = [...gs].sort((a, b) => SC.gs === 'label' ? sv(b) - sv(a) : (b.monthly?.[SC.gs] ?? b.topq12 * -1 - 99) - (a.monthly?.[SC.gs] ?? a.topq12 * -1 - 99) || (b.topq12 - a.topq12));
   const heatT = ms.length ? `<div class="tablewrap" style="overflow:auto"><table class="heat"><thead><tr><th class="l" style="position:sticky;left:0;background:var(--panel);z-index:1">${esc(L.name)}</th>${ms.map(m => `<th style="cursor:pointer;${SC.gs === m ? 'color:var(--accent)' : ''}" onclick="SC.gs='${m}';renderSector()">${+m.slice(5)}월${m === S.cur ? '*' : ''}</th>`).join('')}<th title="최근 12개 확정 월 중 상위 25% 안에 든 달 수" style="cursor:pointer" onclick="SC.gs='topq';renderSector()">상위권<br><span class="dim small">12개월</span></th><th title="최근 12개 확정 월 중 시장(시총가중)보다 오른 달 수">시장<br>이긴 달</th><th>상태</th></tr></thead><tbody>
-      <tr style="background:var(--panel2)"><td class="l" style="position:sticky;left:0;background:var(--panel2)"><b>시장 전체</b></td>${ms.map(m => `<td class="num">${isNum(B.monthly?.[m]) ? (SC.mode === 'ex' ? '0.0' : `${B.monthly[m] > 0 ? '+' : ''}${(B.monthly[m] * 100).toFixed(1)}`) : '-'}</td>`).join('')}<td></td><td></td><td></td></tr>
+      <tr style="background:var(--panel2)"><td class="l" style="position:sticky;left:0;background:var(--panel2)"><b>시장 전체</b></td>${ms.map(m => `<td class="num">${SC.mode === 'flow' ? '' : isNum(B.monthly?.[m]) ? (SC.mode === 'ex' ? '0.0' : `${B.monthly[m] > 0 ? '+' : ''}${(B.monthly[m] * 100).toFixed(1)}`) : '-'}</td>`).join('')}<td></td><td></td><td></td></tr>
       ${mgs.map(g => `<tr onclick="secGroup('${SC.mk}','${L.key}',${esc(JSON.stringify(g.name))})"><td class="l" style="position:sticky;left:0;background:var(--panel);white-space:nowrap"><b>${esc(g.name)}</b> <span class="dim small">${g.n}</span></td>${ms.map(m => cell(g, m)).join('')}
         <td class="num">${g.topq12}/${g.n12}</td><td class="num">${g.beat12}/${g.n12}</td><td>${lblTag(g.label)}</td></tr>`).join('')}</tbody></table></div>`
     : '<div class="empty">월별 자료 없음</div>';
@@ -661,13 +667,13 @@ function renderSector() {
     ${tbl}
     <div class="section" style="margin-top:18px"><h2>월별 ${esc(L.name)} 수익률</h2><span class="small muted">주도 섹터인지, 한 달 반짝한 테마인지 보는 표 · * = 이번 달(진행 중)</span></div>
     <div class="controls"><div class="seg">${years.map(y => btn('yr', y, y + '년', y === yr)).join('')}</div>
-      <div class="seg">${btn('mode', 'ret', '수익률 %', SC.mode === 'ret')}${btn('mode', 'ex', '시장 대비 %p', SC.mode === 'ex')}${btn('mode', 'rank', '순위', SC.mode === 'rank')}</div>
+      <div class="seg">${btn('mode', 'ret', '수익률 %', SC.mode === 'ret')}${btn('mode', 'ex', '시장 대비 %p', SC.mode === 'ex')}${btn('mode', 'rank', '순위', SC.mode === 'rank')}${SC.mk === 'KR' ? btn('mode', 'flow', '외+기 수급 억원', SC.mode === 'flow') : ''}</div>
       <span class="small muted">월 이름을 누르면 그 달 순으로 정렬</span></div>
     ${heatT}
     <div class="note small" style="margin-top:8px"><b>상태 판정 규칙</b> (그 달 업종 간 순위 기준, 노란 테두리 = 그 달 상위 25%)<br>
       ${lblTag('주도 지속')} 최근 4개월(이번 달 포함) 중 3번 이상 상위 25% · ${lblTag('신규 부상')} 지난달·이번 달에 상위 25%인데 그 전 6개월엔 1번 이하<br>
       ${lblTag('반짝 후 이탈')} 최근 6개월 안에 상위 10%를 찍었지만 지난달·이번 달은 중간 아래, 그 6개월 동안 상위 25%는 2번 이하 · ${lblTag('꾸준한 강세')} 최근 12개월 중 시장보다 오른 달이 3분의 2 이상<br>
-      <span class="dim">월별 값은 일봉(약 2년)으로 바로 계산해 저장하고, 확정된 달은 이후에도 바뀌지 않게 쌓아 둡니다 (최근 2개월만 다시 계산). 업종 구성은 현재 기준이라 과거 달에 없던 종목도 포함됩니다.</span></div>`;
+      ${SC.mk === 'KR' ? '<span style="color:var(--warn)">◆</span> = 그 달 수익률 상위 25%이면서 외국인+기관 합계 순매수(수급이 같이 들어온 상승) · 수급은 종목별 수급 이력이 있는 달부터 쌓입니다.<br>' : ''}<span class="dim">월별 값은 일봉(약 2년)으로 바로 계산해 저장하고, 확정된 달은 이후에도 바뀌지 않게 쌓아 둡니다 (최근 2개월만 다시 계산). 업종 구성은 현재 기준이라 과거 달에 없던 종목도 포함됩니다.</span></div>`;
 }
 function secGroup(mk, lv, name) {
   const S = D.sect, M = S.markets[mk], L = M.levels.find(l => l.key === lv), g = L?.groups.find(x => x.name === name); if (!g) return;
@@ -683,7 +689,8 @@ function secGroup(mk, lv, name) {
       <div><small>영업이익률 · 매출성장 (중앙값)</small><b>${pp(g.opm)} · ${pct(g.revg)}</b><small>PER ${f2(g.per, 1)} · PBR ${f2(g.pbr, 2)} · ROE ${pp(g.roe)}</small></div>
       <div><small>20일 상승 / 20일선 위</small><b>${isNum(g.up20) ? Math.round(g.up20 * 100) : '-'}% / ${isNum(g.above20) ? Math.round(g.above20 * 100) : '-'}%</b><small>상위권 ${g.topq12}/${g.n12}개월 · 시장 이긴 달 ${g.beat12}/${g.n12}</small></div></div>
     ${ms.length ? `<div class="small muted">최근 12개월 월별 수익률 (진한 막대 = 그 달 상위 25%, 아래 작은 숫자 = 시장 대비 %p)</div><div style="display:grid;grid-template-columns:repeat(${ms.length},1fr);gap:3px;align-items:end;height:90px;margin:4px 0 2px">${ms.map(m => { const v = g.monthly[m]; return `<div title="${m} ${pct(v)} · 시장 ${pct(M.bench.monthly?.[m])}" style="height:${Math.max(3, Math.abs(v) / mmx * 86)}px;background:${v >= 0 ? 'var(--up)' : 'var(--down)'};opacity:${g.rank?.[m] >= 0.75 ? 1 : 0.55};border-radius:3px 3px 0 0"></div>`; }).join('')}</div>
-      <div style="display:grid;grid-template-columns:repeat(${ms.length},1fr);gap:3px;text-align:center" class="small">${ms.map(m => `<div><span class="dim">${+m.slice(5)}월</span><br>${pc1(g.monthly[m])}<br><span class="dim" style="font-size:10px">${isNum(M.bench.monthly?.[m]) ? sgn((g.monthly[m] - M.bench.monthly[m]) * 100, 1) : ''}</span></div>`).join('')}</div>` : ''}
+      <div style="display:grid;grid-template-columns:repeat(${ms.length},1fr);gap:3px;text-align:center" class="small">${ms.map(m => `<div><span class="dim">${+m.slice(5)}월</span><br>${pc1(g.monthly[m])}<br><span class="dim" style="font-size:10px">${isNum(M.bench.monthly?.[m]) ? sgn((g.monthly[m] - M.bench.monthly[m]) * 100, 1) : ''}</span></div>`).join('')}</div>
+      ${g.mflow && ms.some(m => g.mflow[m]) ? `<div style="display:grid;grid-template-columns:repeat(${ms.length},1fr);gap:3px;text-align:center;margin-top:4px;border-top:1px solid var(--line);padding-top:4px" class="small">${ms.map(m => { const x = g.mflow[m]; return `<div title="${m} 외국인 ${x ? Math.round(x[0] / 1e8).toLocaleString() : '-'}억 · 기관 ${x ? Math.round(x[1] / 1e8).toLocaleString() : '-'}억">${x ? eokN(x[0] + x[1]) : '<span class="dim">-</span>'}</div>`; }).join('')}</div><div class="small dim" style="text-align:right">↑ 월별 외국인+기관 순매수 (억원, 숫자에 대면 외국인·기관 따로)</div>` : ''}` : ''}
     <div class="controls" style="margin-top:10px"><span class="small muted">정렬</span> ${sorts.map(([kk, n]) => `<button class="icon-btn" style="font-size:12px;${k === kk ? 'border-color:var(--accent);color:var(--accent)' : ''}" onclick="SG.k='${kk}';secGroup('${mk}','${lv}',${esc(JSON.stringify(name))})">${n}</button>`).join(' ')}</div>
     <div class="tablewrap"><table><thead><tr><th class="l">종목</th><th>현재가</th><th>5일</th><th class="hm">10일</th><th>20일</th><th>60일</th><th class="hm">120일</th><th>이평</th><th class="hm">영업이익률</th><th class="hm">매출성장</th><th class="hm">PER · PBR</th><th class="hm">ROE</th>${mk === 'KR' ? '<th class="hm">외+기 20일<br><span class="dim small">억원</span></th>' : ''}</tr></thead><tbody>
     ${rows.map(s => `<tr onclick="SV.from={mk:'${mk}',lv:'${lv}',g:${esc(JSON.stringify(name))}};stockView('${mk}','${s.code}')"><td class="l name"><b>${esc(s.name)}</b>${s.extra ? ' <span class="tag">테마 추가</span>' : ''}<small>${s.mcap ? capTxt({mcap: s.mcap, market: mk}) + ' · ' : ''}${s.code}${lv !== 'ind' && s.ind ? '<span class="hm"> · ' + esc(s.ind) + '</span>' : ''}</small></td>

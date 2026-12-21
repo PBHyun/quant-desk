@@ -983,7 +983,15 @@ def build():
     sect_extra = []
     if sect:
         sect_extra = sect.pop("_extras", [])
+        s_alerts = sect.pop("_alerts", [])
         write_json(os.path.join(C.DATA_DIR, "sectors.json"), sect)
+        if s_alerts:     # 섹터 상태 변화 알림 → 모의매매 알림과 같은 기록·메일 경로
+            import notify
+            recent = notify.record(s_alerts)
+            notify.email(s_alerts, d["mode"])
+            ap = os.path.join(C.DATA_DIR, "alerts.json")
+            prev_new = (read_json(ap, {}) or {}).get("new", 0)
+            write_json(ap, {"recent": recent, "new": prev_new + len(s_alerts)})
 
     # ---------- 차트 데이터 ----------
     need = {(c["market"], c["code"]) for c in ctxs}  # AI 위원회가 전 종목을 다루므로 전체 차트 생성

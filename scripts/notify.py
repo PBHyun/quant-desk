@@ -35,7 +35,8 @@ def email(alerts: list[dict], mode: str) -> bool:
     to = os.environ.get("ALERT_TO") or user
     url = os.environ.get("DASHBOARD_URL", "")
     warn = any(a["level"] == "warn" for a in alerts)
-    subject = f"[Quant Desk] {'⚠ 상태 변경 · ' if warn else ''}모의매매 알림 {len(alerts)}건 ({alerts[0]['ts']})"
+    kind = "섹터" if all(a.get("kind") == "sector" for a in alerts) else "모의매매"
+    subject = f"[Quant Desk] {'⚠ 상태 변경 · ' if warn else ''}{kind} 알림 {len(alerts)}건 ({alerts[0]['ts']})"
     body = []
     for a in sorted(alerts, key=lambda a: a["level"] != "warn"):
         body.append(f"■ {a['title']}")
@@ -43,7 +44,7 @@ def email(alerts: list[dict], mode: str) -> bool:
         body.append("")
     if url:
         body.append(f"대시보드: {url}#tracker")
-    body.append("※ 가상 계좌 모의매매 기록이며 투자 권유가 아닙니다.")
+    body.append("※ 가상 계좌 모의매매·규칙 기반 섹터 판정 기록이며 투자 권유가 아닙니다.")
     msg = MIMEText("\n".join(body), "plain", "utf-8")
     msg["Subject"], msg["From"], msg["To"] = subject, user, to
     try:
