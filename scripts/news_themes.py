@@ -4,7 +4,7 @@
 기존 테마에 없는 '○○ 관련주·수혜주' 표현을 새 테마 키워드로 뽑는다.
   출처 ① Macro Insight 상위 뉴스(market.json) ② '특징주·관련주·수혜주·급등' 검색 ③ 테마별 키워드 검색
   키워드: config/news_keywords.txt (테마별 직접 지정) + 테마 이름 조각 + 테마 종목명(3글자 이상)
-기사 수 기록(state/news_themes.json, 60일)으로 7일 평균 대비 급증을 판정 → 알림.
+기사 수 기록(state/news_themes.json, 60일)으로 7일 평균 대비 급증을 판정(화면 표시).
 규칙 기반 문자열 매칭이라 문맥 판단(호재·악재)은 하지 않음."""
 import os
 import re
@@ -55,8 +55,8 @@ def read_keywords() -> dict:
     return out
 
 
-def _rss(q: str) -> list[dict]:
-    url = f"https://news.google.com/rss/search?q={quote(q + ' when:1d')}&hl=ko&gl=KR&ceid=KR:ko"
+def _rss(q: str, win: str = "when:1d") -> list[dict]:
+    url = f"https://news.google.com/rss/search?q={quote(q + ' ' + win)}&hl=ko&gl=KR&ceid=KR:ko"
     r = session().get(url, timeout=20)
     root = ET.fromstring(r.content)
     out = []
@@ -66,10 +66,11 @@ def _rss(q: str) -> list[dict]:
         if src and title.endswith(" - " + src):
             title = title[: -len(src) - 3]
         try:
-            t = parsedate_to_datetime(it.findtext("pubDate")).astimezone(now_kst().tzinfo).strftime("%m/%d %H:%M")
+            dt = parsedate_to_datetime(it.findtext("pubDate")).astimezone(now_kst().tzinfo)
+            t = dt.strftime("%m/%d %H:%M")
         except Exception:  # noqa: BLE001
-            t = ""
-        out.append({"title": title.strip(), "link": it.findtext("link"), "source": src, "time": t})
+            dt, t = None, ""
+        out.append({"title": title.strip(), "link": it.findtext("link"), "source": src, "time": t, "dt": dt})
     return out
 
 
@@ -132,7 +133,10 @@ def build(themes: list[dict], names: dict, mode: str | None) -> dict:
                 continue
             for a in res[:60]:
                 add(a, "검색")
-    al = list(arts.values())
+    # (12/22) 같은 이야기는 1건으로 합치고, 내린 이야기만 있는 제목은 관심도에서 뺌
+    from rising_themes import dedupe, is_neg
+    n_raw = len(arts)
+    al = dedupe([a for a in arts.values() if not is_neg(a["title"])])
     # 테마 매칭 (제목에 키워드나 종목명이 들어간 기사)
     out = []
     for t in themes:
@@ -196,19 +200,12 @@ def build(themes: list[dict], names: dict, mode: str | None) -> dict:
     kwlog = dict(sorted(kwlog.items())[-30:])
     for k in newkw:
         k["days"] = sum(1 for d in kwlog if k["kw"] in kwlog[d])          # 최근 30일 중 등장한 날 수
-    alerted = st.get("alerted", {})
-    alerts = []
-    for x in out:
-        if x["spike"] and alerted.get(x["name"]) != today:
-            alerted[x["name"]] = today
-            alerts.append(f"{x['name']} 기사 {x['n']}건 (7일 평균 {x['avg7']}) · {x['heads'][0]['title'][:60]}")
-    write_json(STATE, {"days": days, "kw": kwlog, "alerted": alerted})
+    write_json(STATE, {"days": days, "kw": kwlog})       # 기사 급증 알림은 '새로 뜬 테마'(rising_themes) 알림으로 대체 (12/22)
     tone_ok = _tone(out)          # ANTHROPIC_API_KEY 있으면 상위 기사 호재·악재 분류
     out.sort(key=lambda x: (-x["spike"], -(x["n"] / max(x["avg7"] or 1, 1)), -x["n"]))
     log.info("뉴스 관심 섹터: 기사 %d · 테마 매칭 %d · 급증 %d · 새 키워드 %d%s", len(al), len(out), sum(x["spike"] for x in out),
              len(newkw), (" · 오류 " + "; ".join(errs[:3])) if errs else "")
-    return {"asof": now_kst().strftime("%Y-%m-%d %H:%M"), "n_articles": len(al), "themes": out, "newkw": newkw, "errors": errs, "tone": tone_ok,
-            "_alerts": [{"ts": today, "kind": "sector", "level": "info", "title": f"[뉴스] 기사 급증 테마 {len(alerts)}개", "lines": alerts}] if alerts else []}
+    return {"asof": now_kst().strftime("%Y-%m-%d %H:%M"), "n_articles": len(al), "n_raw": n_raw, "themes": out, "newkw": newkw, "errors": errs, "tone": tone_ok}
 
 
 TONE_CACHE = os.path.join(C.STATE_DIR, "news_tone.json")
