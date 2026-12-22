@@ -26,6 +26,21 @@ STOP = {"관련", "테마", "수혜", "국내", "글로벌", "한국", "미국",
         "오늘", "이번", "주식", "종목", "투자", "시장", "급등", "강세", "약세", "상승", "하락", "특징", "기대", "소식"}
 
 
+# 테마가 아닌데 '○○ 관련주' 앞에 붙는 말 (12/22)
+NOT_THEME = {"상한가", "하한가", "다음", "이전", "지난", "새로운", "각종", "일부", "기존", "숨은", "진짜", "핵심", "유망", "추천", "인기", "최대", "직접",
+             "신고가", "급락", "폭등", "폭락", "관심", "주목", "이들", "해당", "모든", "여러", "정책", "실적", "공시", "뉴스", "속보", "특징주"}
+
+
+def clean_kw(k: str) -> str | None:
+    """앞뒤 가운뎃점을 떼고, 테마로 볼 수 없는 말(일반 단어·'8개' 같은 숫자 표현)이면 None."""
+    k = k.strip("·")
+    if len(k) < 2 or k in STOP or k in NOISE or k in NOT_THEME:
+        return None
+    if re.fullmatch(r"[\d·]+(개|종목|선|가지|곳|위|일|월|년|주|배|조|억|만|원|차|대|건|분기|거래일|여개)?", k):
+        return None
+    return k
+
+
 def read_keywords() -> dict:
     out, cur = {}, None
     if not os.path.exists(KW_FILE):
@@ -141,8 +156,8 @@ def build(themes: list[dict], names: dict, mode: str | None) -> dict:
     names_set = set(names.values())
     for a in al:
         for m in re.finditer(r"([가-힣A-Za-z0-9·]{2,12})\s*(?:관련주|수혜주|테마주)", a["title"]):
-            k = m.group(1)
-            if k in STOP or k in NOISE or k.lower() in known.lower() or re.search(r"(에|의|을|를|은|는|에서|으로)$", k) \
+            k = clean_kw(m.group(1))
+            if not k or k.lower() in known.lower() or re.search(r"(에|의|을|를|은|는|에서|으로)$", k) \
                     or k in names_set:
                 continue
             newkw.setdefault(k, []).append({kk: a[kk] for kk in ("title", "link", "source", "time")})

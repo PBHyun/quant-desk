@@ -615,7 +615,7 @@ function peerTable(mk, code) {
 
 /* ---------------- 섹터 탭: 종목 기준 업종 트래커 + 월별 업종 수익률 ---------------- */
 async function ensureSect() { if (D.sect === undefined) D.sect = await fetch(`data/sectors.json?t=${Date.now()}`).then(r => r.ok ? r.json() : null).catch(() => null); return D.sect; }
-const SC = {mk: 'KR', tab: 'ind', kw: null, lv: 'ind', sort: 'r20', yr: null, mode: 'board', hl: null, all: false, q: '', gs: 'r20'};
+const SC = {mk: 'KR', tab: 'cand', kw: null, lv: 'ind', sort: 'r20', yr: null, mode: 'board', hl: null, all: false, q: '', gs: 'r20'};
 const LBL = {'주도 지속': 'var(--up)', '신규 부상': 'var(--warn)', '반짝 후 이탈': 'var(--down)', '꾸준한 강세': 'var(--accent)'};
 const lblTag = l => l ? `<span class="tag" style="color:${LBL[l]};border-color:${LBL[l]};white-space:nowrap">${l}</span>` : '';
 const heat = (v, mx = 0.15) => isNum(v) ? heatBg(v * 100, mx * 100) : '';
@@ -707,8 +707,8 @@ function renderSector() {
         ${Array.from({length: nRow}, (_, r) => `<tr><td class="num" style="position:sticky;left:0;background:var(--panel)"><b>${r + 1}</b></td>${cols.map((c, i) => { const g = c[r]; if (!g) return '<td></td>'; const v = g.monthly[ms[i]], f = fsum(g, ms[i]), on = hl === g.name;
           return `<td class="l" style="${heat(v, 0.12)};cursor:pointer;white-space:nowrap;min-width:110px;${on ? 'box-shadow:inset 0 0 0 2px var(--warn);font-weight:800' : hl ? 'opacity:.55' : ''}" onclick="SC.hl=${on ? 'null' : esc(JSON.stringify(g.name))};renderSector()" title="${esc(g.name)} ${ms[i]}: ${pct(v)}${isNum(f) ? ' · 외+기 ' + Math.round(f / 1e8).toLocaleString() + '억' : ''}"><span>${esc(g.name.length > 9 ? g.name.slice(0, 9) + '…' : g.name)}</span><br><b class="num">${v > 0 ? '+' : ''}${(v * 100).toFixed(1)}%</b>${isNum(f) && f > 0 && r < Math.ceil(c.length / 4) ? ' <span style="color:var(--warn)">◆</span>' : ''}</td>`; }).join('')}</tr>`).join('')}</tbody></table></div>
         <div style="margin-top:6px"><button class="icon-btn" style="font-size:12px" onclick="SC.all=!SC.all;renderSector()">${SC.all ? '상위 10위만' : `전체 ${L.groups.length}위까지 보기`}</button></div>`; })() : '';
-  const tabs = [['ind', esc(L.name)], ['mon', '월별 수익률'], ...(newsH ? [['news', '뉴스·키워드']] : []), ['cand', `주도주 후보 ${C.length}`]];
-  const tab = tabs.some(t => t[0] === SC.tab) ? SC.tab : 'ind', isT = tab === 'ind' || tab === 'mon';
+  const tabs = [['cand', `주도주 후보 ${C.length}`], ...(newsH ? [['news', '뉴스·키워드']] : []), ['ind', esc(L.name)], ['mon', '월별 수익률']];
+  const tab = tabs.some(t => t[0] === SC.tab) ? SC.tab : 'cand', isT = tab === 'ind' || tab === 'mon';
   $('#app').innerHTML = `<div class="sect"><div class="section"><h2>섹터 트래커</h2><span class="small muted">ETF가 아니라 종목을 업종으로 묶어 계산 (국내 코스피·코스닥 전 종목, 미국 S&P500·나스닥 유니버스) · ${esc(S.asof)} 기준</span></div>
     <div class="stabs" role="tablist">${tabs.map(([k, n]) => `<button role="tab" aria-selected="${tab === k}" class="${tab === k ? 'on' : ''}" onclick="SC.tab='${k}';SC.all=false;renderSector()">${n}</button>`).join('')}</div>
     <div class="controls"><div class="seg">${btn('mk', 'KR', '<span class="mk kr">KR</span> 국내', SC.mk === 'KR')}${btn('mk', 'US', '<span class="mk us">US</span> 미국', SC.mk === 'US')}</div>
