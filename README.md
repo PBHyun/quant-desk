@@ -67,7 +67,7 @@ cd docs && python -m http.server 8000             # http://localhost:8000
 
 - 구조 출처: [virattt/ai-hedge-fund](https://github.com/virattt/ai-hedge-fund) (MIT) — 5인 페르소나, 전략 3종, conviction-weighted 블렌드, 종목당 25% 한도.
 - 원 저장소는 LLM이 판단하지만, 여기서는 각 페르소나 체크리스트를 **숫자 규칙**으로 옮겨 무료로 전 종목을 매일 평가합니다 (`scripts/strategies/committee.py`).
-- `ANTHROPIC_API_KEY` Secret을 넣으면 상위 40종목(`QD_LLM_MAX`)은 Claude가 페르소나로 판단해 덮어씁니다 (`llm_committee.py`). 재무 스냅샷이 바뀔 때만 호출하도록 캐시하므로 분기 실적 시즌에만 비용이 생깁니다. 모델은 저장소 Variables 의 `QD_LLM_MODEL`.
+- `ANTHROPIC_API_KEY` Secret을 넣으면 상위 40종목(`QD_LLM_MAX`)은 Claude가 페르소나로 판단해 덮어씁니다 (`llm_committee.py`). 하루 한 번(그날 첫 실행)만, 같은 스냅샷은 다시 호출하지 않도록 캐시하므로 분기 실적 시즌에만 비용이 생깁니다. 모델은 저장소 Variables 의 `QD_LLM_MODEL`.
 - 재무 데이터: 미국 = Yahoo 연간 4개년 + TTM. 국내 = **DART** 최신 사업보고서(3개 연도) + 올해 최신 분기·반기보고서 TTM(직전 연간 + 올해 누적 − 전년 동기 누적), 지배주주 기준 ROE·BPS·EPS, 영업현금흐름−유형자산취득 = FCF. DART 실패 시 네이버 기업실적으로 폴백. 4개 기간 미만이면 5명 모두 '기권'.
 - 국내 부채는 부채비율(총부채/자본) 기준이라 미국 D/E 와 기준을 다르게 둡니다 (국내 ≤100%). 유동비율은 DART 면 1.5, 네이버 폴백(당좌비율)이면 1.0 기준.
 - DART 호출량: 종목당 2~4회, 7일 캐시 + 실행당 최대 400종목 갱신 → 일일 한도(약 2만 회) 안쪽.

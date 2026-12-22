@@ -7,9 +7,10 @@ from concurrent.futures import ThreadPoolExecutor
 import re
 
 import pandas as pd
+import requests
 
 import config as C
-from util import log, now_kst, read_json, safe, session, write_json
+from util import UA, log, now_kst, read_json, safe, session, write_json
 
 UNI_CACHE = os.path.join(C.STATE_DIR, "us_universe.json")
 # (12/21) 구성별 마지막 성공 목록. Nasdaq API 가 GitHub 서버에 응답하지 않을 때(12/18~) 축소된 목록이
@@ -17,6 +18,25 @@ UNI_CACHE = os.path.join(C.STATE_DIR, "us_universe.json")
 UNI_PARTS = os.path.join(C.STATE_DIR, "us_universe_parts.json")
 UNI_PART_MAX_AGE = 45      # 저장본을 대신 쓸 수 있는 최대 일수 (지수 구성은 분기마다 바뀜)
 FUND_CACHE = os.path.join(C.STATE_DIR, "us_fundamentals.json")
+
+
+_NASDAQ_DOWN = False       # 이번 실행에서 api.nasdaq.com 이 응답하지 않았으면 나머지 요청은 바로 건너뜀
+
+
+def _nasdaq_json(url: str, params: dict | None = None) -> dict:
+    """api.nasdaq.com 은 재시도 없이 짧게 한 번만 (12/22). GitHub 서버에 응답하지 않아(12/18~) 재시도로 10분씩 쓰던 문제."""
+    global _NASDAQ_DOWN
+    if _NASDAQ_DOWN:
+        raise RuntimeError("api.nasdaq.com 무응답 → 건너뜀")
+    try:
+        resp = requests.get(url, params=params, timeout=(5, 12),
+                            headers={"User-Agent": UA, "Accept": "application/json, text/plain, */*",
+                                     "Origin": "https://www.nasdaq.com", "Referer": "https://www.nasdaq.com/"})
+        resp.raise_for_status()
+        return resp.json()
+    except (requests.RequestException, ValueError):
+        _NASDAQ_DOWN = True
+        raise
 
 
 def _wiki_table(url: str, sym_cols=("Symbol", "Ticker")) -> pd.DataFrame:
@@ -42,9 +62,7 @@ def _wiki_table(url: str, sym_cols=("Symbol", "Ticker")) -> pd.DataFrame:
 
 def _nasdaq100_api() -> pd.DataFrame:
     """위키 표가 바뀌었을 때 대체: Nasdaq 공개 목록 API."""
-    j = session().get("https://api.nasdaq.com/api/quote/list-type/nasdaq100", timeout=30,
-                      headers={"Accept": "application/json, text/plain, */*", "Origin": "https://www.nasdaq.com",
-                               "Referer": "https://www.nasdaq.com/"}).json()
+    j = _nasdaq_json("https://api.nasdaq.com/api/quote/list-type/nasdaq100")
     rows = ((j.get("data") or {}).get("data") or {}).get("rows") or []
     if len(rows) < 80:
         raise ValueError(f"Nasdaq-100 목록 {len(rows)}건")
@@ -52,12 +70,22 @@ def _nasdaq100_api() -> pd.DataFrame:
                          "name": [r.get("companyName") or r["symbol"] for r in rows], "sector": ""})
 
 
+def _slickcharts_ndx() -> pd.DataFrame:
+    """대체 출처(12/22): Slickcharts 나스닥100 구성표. 2026-12-21 정기 변경(5종목 교체)이 반영된 것을 확인하고 채택."""
+    resp = requests.get("https://www.slickcharts.com/nasdaq100", timeout=(5, 25), headers={"User-Agent": UA})
+    resp.raise_for_status()
+    known = {r["code"]: r.get("sector") or "" for p in (read_json(UNI_PARTS, {}) or {}).values() if isinstance(p, dict)
+             for r in p.get("rows") or []}
+    for tb in pd.read_html(io.StringIO(resp.text)):
+        if {"Symbol", "Company"} <= {str(c) for c in tb.columns} and 95 <= len(tb) <= 110:
+            codes = tb["Symbol"].astype(str).str.strip().str.replace(".", "-", regex=False)
+            return pd.DataFrame({"code": codes, "name": tb["Company"].astype(str), "sector": [known.get(c, "") for c in codes]})
+    raise ValueError("Slickcharts 나스닥100 표 없음")
+
+
 def _nasdaq_screener(ex: str = "nasdaq", min_mcap: float = 2e9) -> pd.DataFrame:
     """Nasdaq 스크리너(전 종목, 시총 포함)에서 지정 거래소(nasdaq·nyse)의 시총 하한 이상 보통주."""
-    j = session().get("https://api.nasdaq.com/api/screener/stocks", timeout=60,
-                      params={"tableonly": "true", "download": "true", "exchange": ex},
-                      headers={"Accept": "application/json, text/plain, */*", "Origin": "https://www.nasdaq.com",
-                               "Referer": "https://www.nasdaq.com/"}).json()
+    j = _nasdaq_json("https://api.nasdaq.com/api/screener/stocks", {"tableonly": "true", "download": "true", "exchange": ex})
     rows = ((j.get("data") or {}).get("rows") or [])
     out = []
     for r in rows:
@@ -76,6 +104,57 @@ def _nasdaq_screener(ex: str = "nasdaq", min_mcap: float = 2e9) -> pd.DataFrame:
     if len(out) < 20:
         raise ValueError(f"스크리너 결과 {len(out)}건")
     return pd.DataFrame(out).sort_values("mcap", ascending=False)
+
+
+YAHOO_EX = {"nasdaq": ["NMS", "NGM", "NCM"], "nyse": ["NYQ"]}
+
+
+def _yahoo_screener(ex: str = "nasdaq", min_mcap: float = 2e9) -> pd.DataFrame:
+    """대체 출처(12/22): Yahoo 스크리너에서 거래소별 시총 하한 이상 보통주. 업종은 저장본에 있으면 그 값."""
+    import yfinance as yf
+    from yfinance import EquityQuery as Q
+    q = Q("and", [Q("is-in", ["exchange"] + YAHOO_EX[ex]), Q("gte", ["intradaymarketcap", min_mcap])])
+    known = {r["code"]: r.get("sector") or "" for p in (read_json(UNI_PARTS, {}) or {}).values() if isinstance(p, dict)
+             for r in p.get("rows") or []}
+    out, off, total = {}, 0, 1
+    while off < min(total, 2500):
+        for att in range(3):       # 가끔 30초 시간 초과가 나서 쪽마다 최대 3번
+            try:
+                res = yf.screen(q, offset=off, size=250, sortField="intradaymarketcap", sortAsc=False)
+                break
+            except Exception:  # noqa: BLE001
+                if att == 2:
+                    raise
+                time.sleep(3 * (att + 1))
+        total, quotes = int(res.get("total") or 0), res.get("quotes") or []
+        if not quotes:
+            break
+        for x in quotes:
+            sym, nm = (x.get("symbol") or "").strip(), x.get("longName") or x.get("shortName") or ""
+            mcap = x.get("marketCap") or 0
+            if not sym or x.get("quoteType") != "EQUITY" or mcap < min_mcap or re.search(r"-(P[A-Z]?|W[TS]?|U|UN|R|RT)$|[.^/ ]", sym):
+                continue
+            if re.search(r"warrant|\brights?\b|\bunits?\b|preferred|\bpfd\b|notes due|% ", nm + (f" {x.get('shortName') or ''}" if len(sym) >= 5 else ""), re.I):
+                continue
+            adv = (x.get("averageDailyVolume3Month") or 0) * (x.get("regularMarketPrice") or 0)
+            if adv < 3e6:          # 하루 거래대금 300만$ 미만 제외 — ADR 비율 오류로 시총이 부풀려진 소형주 방지
+                continue
+            out[sym] = {"code": sym, "name": nm or sym, "sector": known.get(sym, ""), "mcap": float(mcap)}
+        off += len(quotes)
+        time.sleep(0.5)
+    every = set(out) | set(known)
+    for sym in [x for x in out if "-" in x]:      # 같은 회사 다른 주식 종류(BRK-A·HEI-A 등)는 하나만
+        root = sym.split("-")[0]
+        if root in every or (sym not in known and any(k.startswith(root + "-") and k != sym for k in every)):
+            out.pop(sym)
+    if len(out) < 100:
+        raise ValueError(f"Yahoo 스크리너 결과 {len(out)}건")
+    return pd.DataFrame(list(out.values())).sort_values("mcap", ascending=False)
+
+
+def _screener(ex: str, min_mcap: float) -> pd.DataFrame:
+    d = safe(lambda: _nasdaq_screener(ex, min_mcap), None, f"Nasdaq 스크리너 {ex}")
+    return d if d is not None else _yahoo_screener(ex, min_mcap)
 
 
 def _watchlist() -> list[str]:
@@ -121,11 +200,11 @@ def universe() -> pd.DataFrame:
             frames.append(df)
     ndx = set()
     if C.US_INCLUDE_NDX:
-        # (12/12) Nasdaq 공식 목록 1순위, 위키 2순위 / (12/21) 둘 다 안 되면 마지막 성공 저장본
+        # (12/12) Nasdaq 공식 목록 1순위 / (12/22) 위키에서 표가 없어져 2순위를 Slickcharts 로 / (12/21) 둘 다 안 되면 마지막 성공 저장본
         def _ndx():
             d = safe(_nasdaq100_api, None, "NDX 목록(Nasdaq)")
             if d is None:
-                d = _wiki_table("https://en.wikipedia.org/wiki/Nasdaq-100", ("Ticker", "Symbol", "Ticker symbol"))
+                d = _slickcharts_ndx()
             return d
         df, src["나스닥100"] = _part("ndx", _ndx, 90, "NDX 목록")
         if df is not None:
@@ -136,7 +215,7 @@ def universe() -> pd.DataFrame:
         uni = pd.concat(frames).drop_duplicates("code")
         uni["ndx"] = uni["code"].isin(ndx)   # (12/13) 나스닥100 소속 표시 — S&P500 과 겹치는 종목도 스크리너 '나스닥100' 에 나오게
         for ex, (mn, mx) in C.US_SCREEN.items():
-            scr, src[ex] = _part(ex, lambda ex=ex, mn=mn: _nasdaq_screener(ex, mn), 20, f"스크리너 {ex}")
+            scr, src[ex] = _part(ex, lambda ex=ex, mn=mn: _screener(ex, mn), 20, f"스크리너 {ex}")
             if scr is None:
                 continue
             scr = scr[~scr["code"].isin(set(uni["code"]))].head(mx)[["code", "name", "sector"]]
