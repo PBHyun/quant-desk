@@ -124,9 +124,9 @@ def _ask(mv: list[dict], past: list[str], known: list[str]) -> dict | None:
     # 하루 1~2회뿐이고 판단이 중요해 상위 모델을 먼저, 실패하면 기본 모델
     for model in (os.environ.get("QD_RISE_MODEL") or "claude-sonnet-5-6", os.environ.get("QD_LLM_MODEL") or "claude-haiku-5-5"):
         try:
-            r = session().post("https://api.anthropic.com/v1/messages", timeout=120, headers={
+            r = session().post("https://api.anthropic.com/v1/messages", timeout=240, headers={
                 "x-api-key": key, "anthropic-version": "2023-06-01", "content-type": "application/json"},
-                json={"model": model, "max_tokens": 8000, "thinking": {"type": "disabled"}, "system": system,
+                json={"model": model, "max_tokens": 16000, **({"thinking": {"type": "disabled"}} if "haiku" in model else {}), "system": system,
                       "messages": [{"role": "user", "content": user}]}).json()
             if "error" in r:
                 raise RuntimeError(f"API 오류 {str(r['error'])[:200]}")
@@ -135,6 +135,12 @@ def _ask(mv: list[dict], past: list[str], known: list[str]) -> dict | None:
         except Exception as e:  # noqa: BLE001
             log.warning("새로 뜬 테마 묶기 실패(%s): %s", model, str(e)[:160])
     return None
+
+
+def _known(name: str, known: list[str]) -> str | None:
+    """'양자보안·양자암호' ↔ 등록 '정보보안·양자보안' 처럼 3글자 이상 낱말이 그대로 겹치면 등록 테마로 봄."""
+    tk = lambda x: {w for w in re.split(r"[·/(),\s]+", x) if len(w) >= 3}
+    return next((k for k in known if tk(name) & tk(k)), None)
 
 
 def analyze(day: str, mv: list[dict], known: list[str], mode: str | None = "LIVE") -> dict:
@@ -164,7 +170,8 @@ def analyze(day: str, mv: list[dict], known: list[str], mode: str | None = "LIVE
                 continue
             used |= set(ids)
             heads = dedupe(list(ev.values()))[:4]
-            themes.append({"name": nm, "reason": str(t.get("reason") or "")[:80], "known": t.get("known") if t.get("known") in known else None,
+            kn = t.get("known") if t.get("known") in known else _known(nm, known)
+            themes.append({"name": nm, "reason": str(t.get("reason") or "")[:80], "known": kn,
                            "ids": ids, "heads": heads, "by": "AI"})
         for s in ans.get("singles") or []:
             try:
