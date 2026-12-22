@@ -1064,8 +1064,9 @@ def build():
             lead.sort(key=lambda x: -(x["r20"] or -9))
             return {"asof": sect["asof"], "site": "https://pbhyun.github.io/quant-desk/#sector",
                     "rising": {"day": (sect.get("rising") or {}).get("day"), "hist": (sect.get("rising") or {}).get("hist"),
-                               "themes": [{k: t[k] for k in ("name", "reason", "new", "days", "known", "n", "avg")} | {"stocks": t["stocks"][:4]}
-                                          for t in (sect.get("rising") or {}).get("themes", [])[:8]]},
+                               "themes": [{k: t[k] for k in ("name", "reason", "new", "days", "known", "n", "avg", "type")} | {"stocks": t["stocks"][:4]}
+                                          for t in (sect.get("rising") or {}).get("themes", [])[:8]],
+                               "reg": (sect.get("rising") or {}).get("reg") or []},
                     "news_spike": [{k: x.get(k) for k in ("name", "n", "avg7", "tone")} | {"head": (x["heads"] or [{}])[0].get("title")}
                                    for x in nw.get("themes", []) if x.get("spike")],
                     "news_top": [{k: x.get(k) for k in ("name", "n", "avg7", "tone")} | {"heads": [h["title"] for h in x["heads"][:2]]}

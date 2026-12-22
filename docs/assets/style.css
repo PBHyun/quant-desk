@@ -205,3 +205,4 @@ details.subsec>summary::before{content:"▸ ";color:var(--sub)}details.subsec[op
 @media (max-width:700px){.stabs{display:grid;grid-template-columns:1fr 1fr}}
 @media (max-width:700px){.sect .section{flex-wrap:wrap;gap:2px 10px}.sect>.section:first-child{margin-top:8px}}
 .rise{border-top:1px solid var(--line);padding:10px 0}.riseh{display:flex;flex-wrap:wrap;gap:4px 8px;align-items:center}.riseh>b{font-size:17px}.rise>summary{cursor:pointer;font-weight:600;padding:2px 0}
+.subsec2>summary{cursor:pointer;font-size:16px}.regpre{background:var(--panel2);border-radius:8px;padding:10px;margin:6px 0 0;font:inherit;font-size:14px;white-space:pre-wrap;user-select:all}
