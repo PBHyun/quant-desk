@@ -617,7 +617,12 @@ def build(ctxs: list[dict], d: dict, kr_ind: dict | None) -> dict:
     import news_themes
     names = {code: r["name"] for (mk_, code), r in rows.items() if mk_ == "KR"}
     nw = safe(lambda: news_themes.build([{"name": t["name"], "codes": t["codes"]} for t in themes], names, d.get("mode")), {}, "뉴스 관심 섹터") or {}
-    out["_alerts"] += nw.pop("_alerts", [])
+    import rising_themes
+    rt = safe(lambda: rising_themes.build([c for c in allc if c["market"] == "KR"], rows, [t["name"] for t in themes if not t["name"].startswith("(US)")],
+                                          d.get("mode")), {}, "새로 뜬 테마") or {}
+    out["_alerts"] += rt.pop("_alerts", [])
+    if rt:
+        out["rising"] = rt
     if nw:
         out["news"] = nw
     out["stocks"] = {f"{mk}:{c}": r for (mk, c), r in rows.items()}

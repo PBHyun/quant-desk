@@ -671,7 +671,20 @@ function renderSector() {
       <div class="small dim">'주도 지속'·'신규 부상' 소분류·테마 안에서 ① 52주 고점 5% 이내 ② 거래대금 최근 5일 평균이 20일 평균보다 50% 이상 ③ 정배열(5>10>20>60>120) 또는 전환 직전(최근 10거래일 안에 5일선이 20일선, 또는 20일선이 60일선을 위로 돌파 + 현재가가 20일선 위)${SC.mk === 'KR' ? ' ④ 외국인+기관 5일 순매수 합계 플러스' : ''}. 전부 맞으면 후보, ③은 맞고 하나만 빠지면 근접. 매수 신호가 아니라 관찰 목록입니다.</div></div>`
     : `<div class="note small" style="margin-bottom:12px">오늘의 주도주 후보 없음 — '주도 지속'·'신규 부상' 업종 안에 52주 고점 근접·거래대금 증가·정배열(또는 전환 직전) 조건을 함께 맞춘 종목이 없습니다.</div>`;
   const NW = S.news, thL = M.levels.find(l => l.key === 'theme');
-  const newsH = SC.mk === 'KR' && NW?.themes?.length ? (() => {
+  const RT = SC.mk === 'KR' ? S.rising : null;
+  const riseH = RT ? (() => {
+    const eok = v => Math.round(v / 1e8).toLocaleString('ko-KR') + '억', chip = s => `<button class="kwchip" onclick="stockView('KR','${s.code}')">${esc(s.name)} ${pc1(s.chg)}</button>`;
+    const lk = h => h ? `<a class="kwnews" href="${esc(h.link || '#')}" target="_blank" rel="noopener">${esc(h.title)}</a>` : '';
+    return `<div class="card" style="margin-bottom:12px;border-color:var(--accent)"><h3>새로 뜬 테마 <span class="small muted">${esc(RT.day)} 거래일 · 급등 ${RT.n}종목에서 찾음</span></h3>
+      ${RT.themes.length ? RT.themes.map(t => `<div class="rise"><div class="riseh"><b>${esc(t.name)}</b>${t.new ? '<span class="tag" style="color:var(--warn);border-color:var(--warn)">신규</span>' : ''}${t.days > 1 ? `<span class="tag">최근 30일 중 ${t.days}일째</span>` : ''}${t.known ? `<span class="tag">등록 테마: ${esc(t.known)}</span>` : ''}
+          <span class="small">${t.n}종목 · 평균 ${pc1(t.avg)} · 거래대금 ${eok(t.tv)}</span></div>
+          <div>${esc(t.reason)}</div><div class="kwrow">${t.stocks.map(chip).join('')}</div>
+          ${t.heads.length ? `<details class="small"><summary>근거 기사 ${t.heads.length}건</summary>${t.heads.map(lk).join('')}</details>` : ''}</div>`).join('') : '<div class="empty">같은 이유로 함께 오른 종목 묶음이 없습니다.</div>'}
+      ${RT.inds.length ? `<div class="small" style="margin-top:10px"><b>급등이 몰린 업종</b> ${RT.inds.map(x => `${esc(x.name)} ${x.n}/${x.of}`).join(' · ')}</div>` : ''}
+      ${RT.singles.length ? `<details class="rise"><summary>종목 고유 이유로 오른 ${RT.singles.length}종목</summary>${RT.singles.map(s => `<div style="padding:6px 0"><b style="cursor:pointer" onclick="stockView('KR','${s.code}')">${esc(s.name)}</b> ${pc1(s.chg)} <span>${esc(s.why)}</span></div>`).join('')}</details>` : ''}
+      ${RT.unk.length ? `<details class="rise"><summary>이유 미확인 ${RT.unk.length}종목</summary><div class="kwrow">${RT.unk.map(chip).join('')}</div></details>` : ''}
+      <div class="small dim" style="margin-top:8px">하루 +${Math.round(RT.min_chg * 100)}% 이상·거래대금 ${eok(RT.min_tv)} 이상 (시총 상위 ${RT.top_excl}위 제외) → 그날 기사로 이유 확인 → ${RT.ai ? 'Claude가 제목만 보고 같은 이유끼리 묶음(참고용)' : '이번에는 AI 분류가 안 돼 같은 업종끼리 묶음'}. '신규' = 최근 30일 기록과 themes.txt 에 없던 것${RT.hist < 20 ? ` (기록이 아직 ${RT.hist}거래일치라 초반엔 신규가 많이 나옵니다)` : ''}. 이미 오른 뒤의 관찰 목록입니다.</div></div>`; })() : '';
+  const newsB = SC.mk === 'KR' && NW?.themes?.length ? (() => {
     const top = NW.themes.slice(0, UI.newsAll ? 40 : 8);
     const row = x => { const g = thL?.groups.find(gg => gg.name === x.name), mx = Math.max(1, ...(x.trend || [1]));
       return `<div style="border-top:1px solid var(--line);padding:8px 0">
@@ -694,7 +707,8 @@ function renderSector() {
     return `${nkH}<div class="card" style="margin-bottom:12px"><h3>뉴스로 본 관심 섹터 <span class="small muted">구글 뉴스 최근 1일 ${NW.n_articles}건 · ${esc(NW.asof)} · 기사 수 많은·급증한 테마 순</span></h3>
       ${top.map(row).join('')}
       ${NW.themes.length > 8 ? `<button class="icon-btn" style="font-size:12px;margin-top:6px" onclick="UI.newsAll=!UI.newsAll;renderSector()">${UI.newsAll ? '접기' : `전체 ${NW.themes.length}개 테마 보기`}</button>` : ''}
-      <div class="small dim" style="margin-top:6px">출처: Macro Insight 상위 뉴스 + 구글 뉴스 검색(특징주·관련주·테마별 키워드). 제목에 테마 키워드(config/news_keywords.txt)나 종목명이 들어간 기사를 셉니다 — 호재·악재 표시는 Claude가 제목만 보고 한 참고 판단(API 키가 있을 때만). 급증 = 5건 이상이면서 7일 평균의 3배 이상(알림 발송).${(NW.errors || []).length ? ' · 수집 오류: ' + NW.errors.map(esc).join(', ') : ''}</div></div>`; })() : '';
+      <div class="small dim" style="margin-top:6px">출처: Macro Insight 상위 뉴스 + 구글 뉴스 검색(특징주·관련주·테마별 키워드). 제목에 테마 키워드(config/news_keywords.txt)나 종목명이 들어간 기사를 셉니다 — 호재·악재 표시는 Claude가 제목만 보고 한 참고 판단(API 키가 있을 때만). 같은 내용의 기사는 1건으로 합치고 하락 기사는 뺐습니다. 급증 = 5건 이상이면서 7일 평균의 3배 이상.${(NW.errors || []).length ? ' · 수집 오류: ' + NW.errors.map(esc).join(', ') : ''}</div></div>`; })() : '';
+  const newsH = riseH + newsB;
   const miss = SC.mk === 'KR' && (M.fix_miss || []).length ? `<details class="note small" style="margin-bottom:8px"><summary>소분류 보정·테마 파일에서 못 찾은 종목 <b>${M.fix_miss.length}개</b> — 눌러서 보기 (정확한 상장 종목명이나 코드로 고쳐 주세요)</summary><div style="margin-top:4px">${M.fix_miss.map(esc).join(' · ')}</div></details>` : '';
   // 월별 순위표: 달마다 1등 → 꼴등 순서로
   const nTop = SC.all ? 999 : 10, hl = SC.hl;
