@@ -1,6 +1,7 @@
 """(선택) LLM 모드: GitHub Secret 에 ANTHROPIC_API_KEY 가 있으면 상위 N 종목에 한해
 5인 페르소나 판단을 Claude 로 생성해 규칙 판단을 덮어쓴다.
 - 재무 스냅샷이 바뀔 때만 호출 (state/llm_cache.json, 키 = 직원+모델+스냅샷 해시) → 분기 실적 때만 비용 발생
+- (12/22) 하루 한 번만 호출: 그날 첫 실행(아침)의 판단을 이후 실행에서 그대로 다시 씀
 - 페르소나 체크리스트는 virattt/ai-hedge-fund(MIT) 의 구조를 참고해 한국어로 재작성"""
 import hashlib
 import json
@@ -9,7 +10,7 @@ import re
 
 import config as C
 from strategies.committee import AGENTS, SIGN, LABEL
-from util import log, read_json, session, write_json
+from util import log, now_kst, read_json, session, write_json
 
 CACHE = os.path.join(C.STATE_DIR, "llm_cache.json")
 MODEL = os.environ.get("QD_LLM_MODEL") or "claude-haiku-5-5"
@@ -43,11 +44,33 @@ def _render(name, market, periods, price):
     return f"종목: {name} ({market}) 현재가 {price:,.2f}\n{note}. 최신 기간이 맨 위.\n{head}\n" + "\n".join(rows)
 
 
+def _apply(r: dict, a: str, res: dict) -> None:
+    rule = r["agents"][a]
+    conf = float(res["confidence"])
+    r["agents"][a] = {**rule, "signal": res["signal"], "label": LABEL[res["signal"]], "confidence": round(conf),
+                      "value": SIGN[res["signal"]] * conf / 100, "reasons": [res.get("reasoning", "")],
+                      "flips": [res.get("flip", "")] if res.get("flip") else rule["flips"],
+                      "source": "LLM", "rule": {k: rule[k] for k in ("label", "confidence", "reasons")}}
+
+
 def run(rows: list[dict], fin: dict) -> int:
     key = os.environ.get("ANTHROPIC_API_KEY")
     if not key:
         return 0
     cache = read_json(CACHE, {}) or {}
+    today = now_kst().strftime("%Y-%m-%d")
+    day = cache.get("_day") or {}
+    if day.get("date") == today and day.get("got"):       # 오늘 이미 판단함 → 새로 부르지 않고 아침 판단 재사용
+        n = 0
+        for r in rows:
+            for a in AGENTS:
+                res = cache.get(day["got"].get(f"{a}|{r['market']}|{r['code']}") or "")
+                if res:
+                    _apply(r, a, res)
+                    n += 1
+        log.info("LLM 위원회: 오늘 판단 %d건 재사용 (하루 한 번만 호출)", n)
+        return 0
+    got = {}
     s = session()
     calls = 0
     dead = False
@@ -80,12 +103,10 @@ def run(rows: list[dict], fin: dict) -> int:
                 except Exception as e:
                     log.warning("LLM %s %s 실패: %s", a, r["code"], e)
                     continue
-            rule = r["agents"][a]
-            conf = float(res["confidence"])
-            r["agents"][a] = {**rule, "signal": res["signal"], "label": LABEL[res["signal"]], "confidence": round(conf),
-                              "value": SIGN[res["signal"]] * conf / 100, "reasons": [res.get("reasoning", "")],
-                              "flips": [res.get("flip", "")] if res.get("flip") else rule["flips"],
-                              "source": "LLM", "rule": {k: rule[k] for k in ("label", "confidence", "reasons")}}
+            got[f"{a}|{r['market']}|{r['code']}"] = h
+            _apply(r, a, res)
+    if got and not dead:       # API 오류로 중단된 날은 다음 실행에서 다시 시도
+        cache["_day"] = {"date": today, "got": got}
     write_json(CACHE, cache)
     log.info("LLM 위원회: 신규 호출 %d건 (모델 %s)", calls, MODEL)
     return calls

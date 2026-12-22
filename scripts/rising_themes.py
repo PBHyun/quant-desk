@@ -1,7 +1,7 @@
 """어제 새로 뜬 테마 (12/22): 뉴스가 아니라 '실제로 오른 종목'에서 출발해 이유를 기사로 찾는다.
 
 기존 뉴스 방식은 이미 등록한 테마 이름으로 검색해 새 테마를 놓치고 대형주 기사에 쏠렸다. 그래서
- ① 직전 거래일 +5% 이상·거래대금 100억 이상 국내 종목 (시총 상위 30위 제외)
+ ① 직전 거래일 +5% 이상·거래대금 100억 이상, 또는 상한가(+29% 이상)·30억 이상 국내 종목 (시총 상위 30위 제외)
  ② 종목마다 그날 이후 기사 제목 검색 → 같은 내용 1건으로 합치고 하락 기사 제외
  ③ Claude 가 제목을 읽고 오른 이유가 같은 종목끼리 묶음 (키가 없거나 실패하면 같은 소분류 3종목 이상으로 대체)
  ④ 최근 30일 기록(state/rising_themes.json)에 없고 themes.txt 에도 없으면 '신규'
@@ -16,11 +16,13 @@ from datetime import timedelta
 import pandas as pd
 
 import config as C
+import rising_track
 from util import log, now_kst, read_json, safe, session, write_json
 
 STATE = os.path.join(C.STATE_DIR, "rising_themes.json")
 MIN_CHG = float(os.environ.get("QD_RISE_CHG", 0.05))        # 하루 상승률 하한
 MIN_TV = float(os.environ.get("QD_RISE_TV", 100e8))         # 하루 거래대금 하한(원)
+LIMIT_UP, MIN_TV_LIMIT = 0.29, float(os.environ.get("QD_RISE_TV_LIMIT", 30e8))   # 상한가 종목은 거래대금 기준을 낮춤
 TOP_EXCL = 30            # 시총 상위 이만큼은 제외 (삼성전자·하이닉스 등)
 MAX_STOCKS = 120
 HIST_DAYS = 30
@@ -56,19 +58,23 @@ def has_name(title: str, name: str) -> bool:
     return bool(re.search(rf"(?<![가-힣A-Za-z0-9]){re.escape(name)}(?=$|[^가-힣A-Za-z0-9]|(?:{JOSA})(?![가-힣])|(?:{JOSA})\s)", title))
 
 
+def live_cut() -> pd.Timestamp | None:
+    """장중(평일 09:00~15:45)이면 오늘 날짜 — 이 날의 미완성 봉은 버린다."""
+    now = now_kst()
+    return pd.Timestamp(now.date()) if now.weekday() < 5 and "09:00" <= now.strftime("%H:%M") < "15:45" else None
+
+
 def movers(ctxs: list[dict], rows: dict) -> tuple[str | None, list[dict]]:
     """ctxs(국내, df 포함) → (기준 거래일, 급등 종목). 장중 실행이면 오늘 봉은 버리고 전 거래일로."""
-    now = now_kst()
-    live = now.weekday() < 5 and "09:00" <= now.strftime("%H:%M") < "15:45"
-    today = pd.Timestamp(now.date())
+    cut = live_cut()
     cand = []
     for c in ctxs:
         df = c.get("df")
         r = rows.get(("KR", c["code"]))
         if c["market"] != "KR" or df is None or not r or "volume" not in df:
             continue
-        if live:
-            df = df[df.index < today]
+        if cut is not None:
+            df = df[df.index < cut]
         if len(df) < 2:
             continue
         cl = df["close"].astype(float)
@@ -81,11 +87,15 @@ def movers(ctxs: list[dict], rows: dict) -> tuple[str | None, list[dict]]:
     return str(pd.Timestamp(day).date()), pick(cand)
 
 
+def rule(chg, tv):
+    """급등 기준 (숫자·표 모두). KRX 가격제한폭(30%) 밖은 신규상장·권리락 등이라 제외."""
+    return (chg >= MIN_CHG) & (chg <= 0.305) & ((tv >= MIN_TV) | ((chg >= LIMIT_UP) & (tv >= MIN_TV_LIMIT)))
+
+
 def pick(cand: list[dict]) -> list[dict]:
     big = {x["code"] for x in sorted(cand, key=lambda x: -x["mcap"])[:TOP_EXCL]}
     n_ind = Counter(x["ind"] for x in cand)
-    # KRX 가격제한폭(30%) 밖은 신규상장·권리락 등이라 제외
-    mv = [x for x in cand if x["code"] not in big and MIN_CHG <= x["chg"] <= 0.305 and x["tv"] >= MIN_TV]
+    mv = [x for x in cand if x["code"] not in big and rule(x["chg"], x["tv"])]
     for x in mv:
         x["ind_n"] = n_ind[x["ind"]]
     return sorted(mv, key=lambda x: -x["chg"])[:MAX_STOCKS]
@@ -144,7 +154,7 @@ def _known(name: str, known: list[str]) -> str | None:
     return next((k for k in known if tk(name) & tk(k)), None)
 
 
-def analyze(day: str, mv: list[dict], known: list[str], mode: str | None = "LIVE") -> dict:
+def analyze(day: str, mv: list[dict], known: list[str], mode: str | None = "LIVE", F: dict | None = None, excl: set | None = None, names: dict | None = None) -> dict:
     with ThreadPoolExecutor(4) as ex:
         for x, h in zip(mv, ex.map(lambda x: safe(lambda: _news(x, day), [], f"급등 이유 {x['name']}") or [], mv)):
             x["heads"] = h
@@ -196,6 +206,7 @@ def analyze(day: str, mv: list[dict], known: list[str], mode: str | None = "LIVE
         t["n"], t["avg"], t["tv"] = len(ms), round(sum(x["chg"] for x in ms) / len(ms), 4), round(sum(x["tv"] for x in ms))
         t["days"] = past.get(t["name"], 0) + 1          # 최근 30일 중 뜬 날 수(오늘 포함)
         t["new"] = t["days"] == 1 and not t["known"]
+        t["type"] = safe(lambda t=t: rising_track.type_of(F, day, [s["code"] for s in t["stocks"]]), None, "테마 유형") if F else None
     themes.sort(key=lambda t: (-t["new"], -t["n"], -t["avg"]))
     ind = Counter(x["ind"] for x in mv if x["ind"])
     ind_n = {x["ind"]: x["ind_n"] for x in mv}
@@ -210,11 +221,28 @@ def analyze(day: str, mv: list[dict], known: list[str], mode: str | None = "LIVE
         ls = [line(t) for t in themes if t["new"]][:8]
         if ls:
             alerts = [{"ts": now_kst().strftime("%Y-%m-%d"), "kind": "sector", "level": "info", "title": f"[뉴스] {day[5:].replace('-', '/')} 새로 뜬 테마 {len(ls)}개", "lines": ls}]
-    write_json(STATE, {"days": dict(sorted(days.items())[-60:]), "alerted": alerted})
+    # 뒷성적 기록·비교 기준·등록 후보 (AI 로 묶인 날만 기록 — 업종 대체 묶음은 테마가 아님)
+    track = safe(lambda: rising_track.update(F, day, themes), None, "테마 뒷성적") if F and ans else None
+    base = safe(lambda: rising_track.baseline(F, excl or set(), rule), None, "급등 종목 비교 기준") if F else None
+    reg = safe(lambda: rising_track.candidates(day, themes), [], "테마 등록 후보") or []
+    nm_of = {s["code"]: s["name"] for t in themes for s in t["stocks"]} | {x["code"]: x["name"] for x in mv} | (names or {})
+    reg_al = st.get("reg_alerted", {})
+    for a in reg:
+        a["names"] = [nm_of.get(c, c) for c in a.pop("codes")]
+        a["n_days"], a["last"] = len(a["days"]), a.pop("days")[-1]
+    if mode == "LIVE":
+        fresh = [a for a in reg if a["name"] not in reg_al]
+        for a in fresh:
+            reg_al[a["name"]] = day
+        if fresh:
+            alerts.append({"ts": now_kst().strftime("%Y-%m-%d"), "kind": "sector", "level": "info", "title": f"[테마] themes.txt 등록 후보 {len(fresh)}개",
+                           "lines": [f"{a['name']} — 최근 10거래일 중 {a['n_days']}일 · {', '.join(a['names'][:8])}" for a in fresh]})
+    write_json(STATE, {"days": dict(sorted(days.items())[-60:]), "alerted": alerted, "reg_alerted": reg_al})
     log.info("새로 뜬 테마(%s): 급등 %d · 기사 있음 %d · 테마 %d(신규 %d) · 단독 %d · 미확인 %d · %s", day, len(mv), sum(bool(x["heads"]) for x in mv),
              len(themes), sum(t["new"] for t in themes), len(singles), len(unk), "AI" if ans else "업종 대체")
     return {"day": day, "n": len(mv), "hist": len(prev), "ai": bool(ans), "min_chg": MIN_CHG, "min_tv": MIN_TV, "top_excl": TOP_EXCL,
-            "themes": themes, "inds": inds, "singles": singles, "unk": unk, "_alerts": alerts}
+            "themes": themes, "inds": inds, "singles": singles, "unk": unk, "track": track, "base": base, "reg": reg,
+            "min_tv_limit": MIN_TV_LIMIT, "_alerts": alerts}
 
 
 def line(t: dict) -> str:
@@ -226,4 +254,9 @@ def build(ctxs: list[dict], rows: dict, known: list[str], mode: str | None) -> d
     if mode != "LIVE":
         return {}
     day, mv = movers(ctxs, rows)
-    return analyze(day, mv, known, mode) if day else {}
+    if not day:
+        return {}
+    kr = [c for c in ctxs if c["market"] == "KR" and ("KR", c["code"]) in rows]
+    F = safe(lambda: rising_track.frames(kr, live_cut()), None, "급등 이후 성적표")
+    excl = {c["code"] for c in sorted(kr, key=lambda c: -(rows[("KR", c["code"])].get("mcap") or 0))[:TOP_EXCL]}
+    return analyze(day, mv, known, mode, F, excl, {c["code"]: rows[("KR", c["code"])]["name"] for c in kr})
