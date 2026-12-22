@@ -26,6 +26,7 @@ MAX_STOCKS = 120
 HIST_DAYS = 30
 NEG = re.compile(r"하락|급락|약세|폭락|내림세|하한가|추락|부진|↓|급감|적자 ?전환|밀려|털썩|뚝")
 POS = re.compile(r"상승|급등|강세|상한가|↑|신고가|오름|반등|껑충|불기둥|폭등|上")
+GROUP = re.compile(r"관련주|테마주|수혜주|동반|테마 상승|株|주 (?:급등|강세|들썩)|주(?:도|가)? ?일제히")      # 한 종목이어도 테마로 인정하는 제목
 JOSA = "은|는|이|가|을|를|의|도|와|과|에|로|만|까지|등|부터|주가|마저|보다|나|씨"
 
 
@@ -115,7 +116,7 @@ def _ask(mv: list[dict], past: list[str], known: list[str]) -> dict | None:
               "- 여러 종목을 나열한 시황 제목에 함께 나왔다는 것만으로 같은 이유로 묶지 않는다. 종목마다 그 재료와의 관련이 드러나는 자기 제목이 있어야 하고 그 순번을 h 에 적는다. 그런 제목이 없으면 그 종목은 빼라.\n"
               "- 서로 다른 재료를 '겹쳤다'며 한 테마로 합치지 않는다. '왜 올랐나?'·'급등 마감'처럼 이유가 없는 제목은 근거가 아니다.\n"
               "- 단, 여러 제목이 같은 테마 이름(예: '우주항공 테마 상승세', '양자암호 관련주')을 직접 말하면 그 이름으로 묶어도 된다.\n"
-              "- 2종목 이상일 때만 테마로 만든다. 한 종목은 한 테마에만 넣는다. 애매하면 넣지 않는다.\n"
+              "- 2종목 이상이면 테마로 만든다. 종목이 하나뿐이어도 그 제목이 '○○ 관련주 급등'·'관련주 동반 상승'처럼 여러 종목이 같은 재료로 올랐다고 직접 말하면 테마로 만든다. 한 종목은 한 테마에만 넣는다. 애매하면 넣지 않는다.\n"
               "- 실적·수주·공개매수처럼 그 회사만의 이유는 테마가 아니라 singles 에 적는다. 이유가 제목에 없으면 singles 에도 넣지 않는다('재료 불명확' 같은 말을 쓰지 말고 아예 생략).\n"
               "- '지난 테마'와 같은 재료면 그 이름을 그대로 다시 쓴다. '등록 테마'에 사실상 포함되면 known 에 그 등록 이름을 적고, 아니면 null.\n"
               'JSON 만 출력: {"themes":[{"name":"15자 이내","reason":"왜 올랐는지 45자 이내","known":null,"stocks":[{"i":번호,"h":근거 제목 순번(0부터)}]}],'  # 근거가 뚜렷한 종목부터
@@ -166,7 +167,7 @@ def analyze(day: str, mv: list[dict], known: list[str], mode: str | None = "LIVE
                     continue
             ids = list(ev)
             nm = str(t.get("name") or "").strip()[:24]
-            if len(ids) < 2 or not nm:
+            if not nm or not ids or (len(ids) == 1 and not GROUP.search(ev[ids[0]]["title"])):
                 continue
             used |= set(ids)
             heads = dedupe(list(ev.values()))[:4]
@@ -218,7 +219,7 @@ def analyze(day: str, mv: list[dict], known: list[str], mode: str | None = "LIVE
 
 def line(t: dict) -> str:
     a = t["stocks"][0]
-    return f"{t['name']}: {a['name']} {a['chg'] * 100:+.1f}%" + (f" 외 {t['n'] - 1}종목" if t["n"] > 1 else "") + (f" · {t['reason']}" if t["reason"] else "")
+    return f"{t['name']}: {a['name']} {a['chg'] * 100:+.1f}%" + (f" 외 {t['n'] - 1}종목" if t["n"] > 1 else " 등 관련주") + (f" · {t['reason']}" if t["reason"] else "")
 
 
 def build(ctxs: list[dict], rows: dict, known: list[str], mode: str | None) -> dict:
