@@ -70,6 +70,19 @@ def _nasdaq100_api() -> pd.DataFrame:
                          "name": [r.get("companyName") or r["symbol"] for r in rows], "sector": ""})
 
 
+def _slickcharts_ndx() -> pd.DataFrame:
+    """대체 출처(12/22): Slickcharts 나스닥100 구성표. 2026-12-21 정기 변경(5종목 교체)이 반영된 것을 확인하고 채택."""
+    resp = requests.get("https://www.slickcharts.com/nasdaq100", timeout=(5, 25), headers={"User-Agent": UA})
+    resp.raise_for_status()
+    known = {r["code"]: r.get("sector") or "" for p in (read_json(UNI_PARTS, {}) or {}).values() if isinstance(p, dict)
+             for r in p.get("rows") or []}
+    for tb in pd.read_html(io.StringIO(resp.text)):
+        if {"Symbol", "Company"} <= {str(c) for c in tb.columns} and 95 <= len(tb) <= 110:
+            codes = tb["Symbol"].astype(str).str.strip().str.replace(".", "-", regex=False)
+            return pd.DataFrame({"code": codes, "name": tb["Company"].astype(str), "sector": [known.get(c, "") for c in codes]})
+    raise ValueError("Slickcharts 나스닥100 표 없음")
+
+
 def _nasdaq_screener(ex: str = "nasdaq", min_mcap: float = 2e9) -> pd.DataFrame:
     """Nasdaq 스크리너(전 종목, 시총 포함)에서 지정 거래소(nasdaq·nyse)의 시총 하한 이상 보통주."""
     j = _nasdaq_json("https://api.nasdaq.com/api/screener/stocks", {"tableonly": "true", "download": "true", "exchange": ex})
@@ -121,7 +134,7 @@ def _yahoo_screener(ex: str = "nasdaq", min_mcap: float = 2e9) -> pd.DataFrame:
             mcap = x.get("marketCap") or 0
             if not sym or x.get("quoteType") != "EQUITY" or mcap < min_mcap or re.search(r"-(P[A-Z]?|W[TS]?|U|UN|R|RT)$|[.^/ ]", sym):
                 continue
-            if re.search(r"warrant|\brights?\b|\bunits?\b|preferred|\bpfd\b|notes due|% ", f"{nm} {x.get('shortName') or ''}", re.I):
+            if re.search(r"warrant|\brights?\b|\bunits?\b|preferred|\bpfd\b|notes due|% ", nm + (f" {x.get('shortName') or ''}" if len(sym) >= 5 else ""), re.I):
                 continue
             adv = (x.get("averageDailyVolume3Month") or 0) * (x.get("regularMarketPrice") or 0)
             if adv < 3e6:          # 하루 거래대금 300만$ 미만 제외 — ADR 비율 오류로 시총이 부풀려진 소형주 방지
@@ -187,11 +200,11 @@ def universe() -> pd.DataFrame:
             frames.append(df)
     ndx = set()
     if C.US_INCLUDE_NDX:
-        # (12/12) Nasdaq 공식 목록 1순위, 위키 2순위 / (12/21) 둘 다 안 되면 마지막 성공 저장본
+        # (12/12) Nasdaq 공식 목록 1순위 / (12/22) 위키에서 표가 없어져 2순위를 Slickcharts 로 / (12/21) 둘 다 안 되면 마지막 성공 저장본
         def _ndx():
             d = safe(_nasdaq100_api, None, "NDX 목록(Nasdaq)")
             if d is None:
-                d = _wiki_table("https://en.wikipedia.org/wiki/Nasdaq-100", ("Ticker", "Symbol", "Ticker symbol"))
+                d = _slickcharts_ndx()
             return d
         df, src["나스닥100"] = _part("ndx", _ndx, 90, "NDX 목록")
         if df is not None:
