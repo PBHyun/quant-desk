@@ -105,7 +105,14 @@ def _yahoo_screener(ex: str = "nasdaq", min_mcap: float = 2e9) -> pd.DataFrame:
              for r in p.get("rows") or []}
     out, off, total = {}, 0, 1
     while off < min(total, 2500):
-        res = yf.screen(q, offset=off, size=250, sortField="intradaymarketcap", sortAsc=False)
+        for att in range(3):       # 가끔 30초 시간 초과가 나서 쪽마다 최대 3번
+            try:
+                res = yf.screen(q, offset=off, size=250, sortField="intradaymarketcap", sortAsc=False)
+                break
+            except Exception:  # noqa: BLE001
+                if att == 2:
+                    raise
+                time.sleep(3 * (att + 1))
         total, quotes = int(res.get("total") or 0), res.get("quotes") or []
         if not quotes:
             break
