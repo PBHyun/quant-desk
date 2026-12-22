@@ -22,4 +22,4 @@ jobs:
         env:
           DATA_GO_KR_KEY: ${{ secrets.DATA_GO_KR_KEY }}
           KRX_API_KEY: ${{ secrets.KRX_API_KEY }}
-        run: python scripts/uni_test.py
+        run: python scripts/us_uni_test.py
