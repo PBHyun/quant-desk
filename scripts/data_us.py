@@ -123,9 +123,17 @@ def _yahoo_screener(ex: str = "nasdaq", min_mcap: float = 2e9) -> pd.DataFrame:
                 continue
             if re.search(r"warrant|\brights?\b|\bunits?\b|preferred|\bpfd\b|notes due|% ", f"{nm} {x.get('shortName') or ''}", re.I):
                 continue
+            adv = (x.get("averageDailyVolume3Month") or 0) * (x.get("regularMarketPrice") or 0)
+            if adv < 3e6:          # 하루 거래대금 300만$ 미만 제외 — ADR 비율 오류로 시총이 부풀려진 소형주 방지
+                continue
             out[sym] = {"code": sym, "name": nm or sym, "sector": known.get(sym, ""), "mcap": float(mcap)}
         off += len(quotes)
         time.sleep(0.5)
+    every = set(out) | set(known)
+    for sym in [x for x in out if "-" in x]:      # 같은 회사 다른 주식 종류(BRK-A·HEI-A 등)는 하나만
+        root = sym.split("-")[0]
+        if root in every or (sym not in known and any(k.startswith(root + "-") and k != sym for k in every)):
+            out.pop(sym)
     if len(out) < 100:
         raise ValueError(f"Yahoo 스크리너 결과 {len(out)}건")
     return pd.DataFrame(list(out.values())).sort_values("mcap", ascending=False)

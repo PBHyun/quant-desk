@@ -5,15 +5,17 @@ import data_us as U
 from util import session, read_json
 import requests
 U._NASDAQ_DOWN = True
-for u in ["https://dng-api.invesco.com/cache/v1/accounts/en_US/shareclasses/QQQ/holdings/fund?idType=ticker&interval=monthly&productType=ETF",
-          "https://dng-api.invesco.com/cache/v1/accounts/en_US/shareclasses/QQQM/holdings/fund?idType=ticker&productType=ETF",
-          "https://www.invesco.com/us/financial-products/etfs/holdings/main/holdings/0?audienceType=Investor&action=download&ticker=QQQ",
-          "https://www.ishares.com/uk/individual/en/products/253741/ishares-nasdaq-100-ucits-etf/1506575576011.ajax?fileType=csv&fileName=CNDX_holdings&dataType=fund",
-          "https://de.wikipedia.org/wiki/Nasdaq-100"]:
+for u in ["https://stockanalysis.com/list/nasdaq-100-stocks/", "https://www.slickcharts.com/nasdaq100"]:
     try:
         r = requests.get(u, timeout=(5, 25), headers={"User-Agent": U.UA})
         tk = [t for t in (x["code"] for x in read_json(U.UNI_PARTS, {})["ndx"]["rows"]) if t.replace("-", ".") in r.text]
-        print("NDXSRC", r.status_code, len(r.text), len(tk), u[:80], "|", repr(r.text[:700]))
+        for tb in pd.read_html(io.StringIO(r.text)):
+            print("NDXTB", tb.shape, list(tb.columns)[:7], tb.iloc[0].tolist()[:5])
+            c = [x for x in tb.columns if str(x) in ("Symbol", "Ticker")]
+            if c and len(tb) > 80:
+                n = set(tb[c[0]].astype(str).str.replace(".", "-")); o = {x["code"] for x in read_json(U.UNI_PARTS, {})["ndx"]["rows"]}
+                print("NDXDIFF", len(n), "새로", sorted(n - o), "빠짐", sorted(o - n))
+        print("NDXSRC", r.status_code, len(r.text), len(tk), u[:80], "|", repr(r.text[:150]))
     except Exception as e:
         print("NDXSRC FAIL", u[:80], str(e)[:120])
 old = read_json(U.UNI_PARTS, {})
