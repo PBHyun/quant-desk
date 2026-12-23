@@ -1092,6 +1092,21 @@ def build():
             prev_new = (read_json(ap, {}) or {}).get("new", 0)
             write_json(ap, {"recent": recent, "new": prev_new + len(s_alerts)})
 
+    # ---------- 오늘의 브리프 (첫 화면): 한국·미국·일본 한 장 요약 ----------
+    if sect:
+        import daily_brief
+        import data_jp
+        if d["mode"] == "LIVE":
+            jp = safe(data_jp.collect, {}, "일본 요약") or {}
+        else:
+            import synthetic as S
+            jp = S.jp()
+        mc = {**d["macro"], "regime": {"KR": kr_reg, "US": us_reg}, "breadth": breadth, "pendulum": pend, "liquidity": liq}
+        dbf = safe(lambda: daily_brief.build(sect, mc, out, com_rows, jp, WARN.msgs, now_kst().strftime("%Y-%m-%d %H:%M")), None, "오늘의 브리프")
+        if dbf:
+            write_json(os.path.join(C.DATA_DIR, "daily.json"), dbf)
+        mark("오늘의 브리프·일본")
+
     # ---------- PB 투자 터미널용 요약 (state/ 에 저장 → 저장소에서 바로 읽힘) ----------
     import pb_export
     pbx = safe(lambda: pb_export.build(now_kst().strftime("%Y-%m-%d %H:%M"), out, com_rows, sect), None, "PB 내보내기")

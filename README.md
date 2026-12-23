@@ -304,3 +304,10 @@ S&P500(위키) + 나스닥100(위키 → Nasdaq 목록 대체) 외에, Nasdaq �
 - 설치: `tools/ici-uploader` 폴더를 PC에 받아 `install.bat` 더블클릭 → GitHub 세분화 토큰(이 저장소만, Contents 읽기·쓰기) 붙여넣기 → 작업 스케줄러 '매일 10:00(꺼져 있었으면 켜진 뒤)' 등록 + 1회 실행. 토큰은 `%USERPROFILE%\.quantdesk\github_token.txt`에만 저장(저장소에 올리지 않음). 수동 실행은 `run_now.bat`, 기록은 `%USERPROFILE%\.quantdesk\ici_upload.log`.
 - ICI 표는 날짜가 첫 행에 있어 기존 파서가 한 번도 읽지 못했음 → 첫 행을 머리줄로 올리도록 수정.
 - **OFR 전체 MMF(월간)**: 미 재무부 금융조사국 `MMF-MMF_TOT-M`(SEC N-MFP 기반 월말 투자 합계, 키 불필요)을 MMF 카드에 함께 표시 — 주간 자료가 개인 MMF뿐일 때 기관 자금까지 보완.
+
+## 36. 오늘의 브리프 (첫 화면, 12/24)
+- `scripts/daily_brief.py` → `docs/data/daily.json`. 섹터·레짐·신호 결과를 다시 묶기만 하고 새 예측은 만들지 않음. 실패해도 다른 탭에는 영향 없음
+- 한국·미국: 레짐 점수, 지수, 주도·약세 소분류(5일 초과수익), 시장을 움직인 업종·종목(시총가중 추정), 종목 4분면(5일·20일), 여러 기능이 함께 보는 종목, 테마 전광판
+- 한국: 외국인·기관 순매수(기준일·수집 종목 수·출처를 함께 표시), 새로 뜬 테마
+- 일본(`scripts/data_jp.py`, Yahoo): 닛케이·TOPIX, TOPIX-17 업종 ETF 기준 주도·약세 업종, 시총 상위 10종목. 상장주식수는 `state/jp_shares.json` 에 2주 보관
+- 수집에 실패했거나 대체한 자료는 화면 위쪽에 표시. 'PDF로 저장'은 A4 두 장

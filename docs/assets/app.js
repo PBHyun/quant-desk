@@ -54,7 +54,7 @@ const moreBtn = (key, total, re) => {
 
 async function load() {
   const get = n => fetch(`data/${n}.json?t=${Date.now()}`).then(r => r.ok ? r.json() : null).catch(() => null);
-  [D.meta, D.macro, D.strat, D.gurus, D.track, D.com, D.paper, D.comPrev, D.bt, D.alerts, D.sg, D.lpt, D.i13, D.sum] = await Promise.all(['meta', 'macro', 'strategies', 'gurus', 'tracker', 'committee', 'paper', 'committee_prev', 'backtest', 'alerts', 'sigtest', 'lowpbr_track', 'inst13f', 'summary'].map(get));
+  [D.meta, D.macro, D.strat, D.gurus, D.track, D.com, D.paper, D.comPrev, D.bt, D.alerts, D.sg, D.lpt, D.i13, D.sum, D.daily] = await Promise.all(['meta', 'macro', 'strategies', 'gurus', 'tracker', 'committee', 'paper', 'committee_prev', 'backtest', 'alerts', 'sigtest', 'lowpbr_track', 'inst13f', 'summary', 'daily'].map(get));
   if (!D.meta) { $('#app').innerHTML = '<div class="empty">data/ 폴더가 없습니다. 먼저 scripts/build.py 를 실행하세요.</div>'; return; }
   $('#mode').textContent = D.meta.mode === 'LIVE' ? 'LIVE' : D.meta.mode === 'ERROR' ? '빌드 오류' : 'DEMO 데이터';
   $('#mode').className = 'badge ' + (D.meta.mode === 'LIVE' ? 'live' : 'demo');
@@ -95,15 +95,15 @@ try { if (localStorage.qdTheme === 'light') document.body.classList.add('light')
 // 예전 주소 → 새 탭 (즐겨찾기 유지)
 const ALIAS = {trend: ['screen', 'trend'], value: ['screen', 'value'], flow: ['screen', 'flow'], lowpbr: ['screen', 'lowpbr'], summary: ['macro', 'flows'], tracker: ['paper'], gurus: ['inst13']};
 function route() {
-  let v = (location.hash || '#macro').slice(1), jumpTo = null;
+  let v = (location.hash || '#brief').slice(1), jumpTo = null;
   if (ALIAS[v]) {
     const [to, x] = ALIAS[v];
     if (to === 'screen') { UI.ss = x; if (['flow', 'lowpbr'].includes(x) && !['KOSPI', 'KOSDAQ'].includes(UI.su)) UI.su = 'KOSPI'; } else jumpTo = x;
     history.replaceState(null, '', '#' + to); v = to;
   }
   document.querySelectorAll('nav a').forEach(a => a.classList.toggle('on', a.getAttribute('href') === '#' + v));
-  const views = {macro: viewMacro, sector: viewSector, screen: viewScreen, committee: viewCommittee, inst13: viewInst13, paper: viewPaper, verify: viewVerify, method: viewMethod};
-  (views[v] || viewMacro)();
+  const views = {brief: viewBrief, macro: viewMacro, sector: viewSector, screen: viewScreen, committee: viewCommittee, inst13: viewInst13, paper: viewPaper, verify: viewVerify, method: viewMethod};
+  (views[v] || viewBrief)();
   window.scrollTo(0, 0);
   if (jumpTo) setTimeout(() => jump(jumpTo), 200);
 }
@@ -147,6 +147,122 @@ function chartTheme() {
     grid: {vertLines: {color: cs.getPropertyValue('--line').trim()}, horzLines: {color: cs.getPropertyValue('--line').trim()}},
     rightPriceScale: {borderColor: cs.getPropertyValue('--line').trim()}, timeScale: {borderColor: cs.getPropertyValue('--line').trim()},
     crosshair: {mode: 0}, autoSize: true};
+}
+
+/* ---------------- 오늘의 브리프 (첫 화면) ---------------- */
+const mkT = {KR: '<span class="mk kr">KR</span>한국', US: '<span class="mk us">US</span>미국', JP: '<span class="mk jp">JP</span>일본'};
+const b1 = v => isNum(v) ? `<span class="${cls(v)}">${pct(v)}</span>` : '-';
+const bpp = v => isNum(v) ? `<span class="${cls(v)}">${v > 0 ? '+' : v < 0 ? '−' : ''}${Math.abs(v).toFixed(2)}%p</span>` : '-';
+const bex = v => isNum(v) ? `<span class="${cls(v)}">${v > 0 ? '+' : v < 0 ? '−' : ''}${Math.abs(v * 100).toFixed(1)}%p</span>` : '-';
+const beok = v => !isNum(v) ? '-' : `<span class="${cls(v)}">${v > 0 ? '+' : v < 0 ? '−' : ''}${Math.abs(v) >= 1e12 ? (Math.abs(v) / 1e12).toFixed(2) + '조' : Math.round(Math.abs(v) / 1e8).toLocaleString('ko-KR') + '억'}</span>`;
+const bday = d => d ? d.slice(5).replace('-', '/') : '-';
+const bstk = (mk, s) => mk === 'JP' ? `<b>${esc(s.name)}</b>` : `<a class="bs" href="javascript:void(0)" onclick="stockView('${mk}','${s.code}')">${esc(s.name)}</a>`;
+function briefIndex(xs) {
+  return `<div class="bidx">${xs.map(x => `<div><small>${esc(x.name)}${x.day ? ` · ${bday(x.day)}` : ''}</small><b class="num">${x.unit === '%' ? x.last.toFixed(2) + '%' : f2(x.last, x.last >= 1000 && x.unit !== '원' ? 0 : 2)}</b>
+    <span class="num ${cls(x.r1)}">${!isNum(x.r1) ? '-' : x.mode === 'diff' ? (x.r1 > 0 ? '+' : '') + Math.round(x.r1 * 100) + 'bp' : pct(x.r1)}</span></div>`).join('')}</div>`;
+}
+const briefLead = (a, w, mk) => `<div class="blw"><div><h4 class="up">주도 업종</h4>${a.length ? a.map(g => `<div class="brow"><span>${esc(g.name)}${g.label && mk ? ' ' + lblTag(g.label) : ''}</span><b class="num">${bex(g.ex5)}</b></div>`).join('') : '<div class="small dim">자료 없음</div>'}</div>
+  <div><h4 class="down">약세 업종</h4>${w.length ? w.map(g => `<div class="brow"><span>${esc(g.name)}</span><b class="num">${bex(g.ex5)}</b></div>`).join('') : '<div class="small dim">자료 없음</div>'}</div></div>`;
+function briefTop(mk) {
+  const m = D.daily.markets[mk]; if (!m) return '';
+  const g = m.regime || {};
+  return `<div class="card"><h3>${mkT[mk]} <span class="small muted">${bday(m.day)} 종가</span></h3>
+    <div class="bhead"><span class="kpi ${g.cls || ''}">${isNum(g.score) ? g.score.toFixed(0) : '-'}</span><div><b class="${g.cls || ''}">${esc(g.label || '-')}</b><div class="small muted">매크로 레짐 점수 · 권장 주식 비중 ${g.exposure ?? '-'}% · 50일선 위 종목 ${isNum(m.breadth) ? m.breadth.toFixed(0) + '%' : '-'}</div></div></div>
+    ${briefIndex(m.index)}${briefLead(m.lead, m.weak, mk)}<div class="small dim">업종 = 최근 5거래일, 시장 대비 초과수익</div></div>`;
+}
+function briefJP() {
+  const J = D.daily.jp;
+  if (!J?.top) return `<div class="card"><h3>${mkT.JP}</h3><div class="empty">이번 실행에서 일본 자료를 받지 못했습니다.</div></div>`;
+  const s = J.sectors || [], up = s.filter(x => x.ex5 > 0).slice(0, 3), dn = s.filter(x => x.ex5 < 0).slice(-3).reverse();
+  return `<div class="card"><h3>${mkT.JP} <span class="small muted">${bday(J.day)} 종가 · ${esc(J.src)}</span></h3>
+    <div class="blw b1m"><div>${briefIndex([...J.index, ...(J.fx || [])])}${briefLead(up, dn)}
+      <div class="small dim">업종 = 도쿄 상장 TOPIX-17 업종 ETF, 최근 5거래일 TOPIX 대비${J.stale ? ` · 최근 체결이 없는 ${J.stale}개 업종 제외` : ''}</div></div>
+    <div><h4>시가총액 상위 10종목</h4><table class="bt"><thead><tr><th class="l">종목</th><th>종가(엔)</th><th>하루</th><th>5일</th><th>시총</th></tr></thead><tbody>
+      ${J.top.map((x, i) => `<tr><td class="l">${i + 1}. ${bstk('JP', x)}</td><td class="num">${f2(x.last, 0)}</td><td class="num">${b1(x.r1)}</td><td class="num">${b1(x.r5)}</td><td class="num">${(x.mcap / 1e12).toFixed(1)}조엔</td></tr>`).join('') || '<tr><td colspan="5">시가총액 자료 없음</td></tr>'}</tbody></table></div></div></div>`;
+}
+function briefFlow() {
+  const F = D.daily.markets.KR?.flow; if (!F?.n) return '';
+  const src = F.krx >= F.n * 0.8 ? 'KRX 확정 금액' : F.krx ? `KRX ${F.krx}종목 + 네이버 추정` : '네이버 · 순매수량 × 종가 추정';
+  const ls = (xs, f) => xs.map(x => `<div class="brow"><span>${f(x)}</span><b class="num">${beok(x.s)}</b></div>`).join('') || '<div class="small dim">없음</div>';
+  return `<div class="card"><h3>${mkT.KR} 외국인·기관 수급 <span class="small muted">${bday(F.day)} 기준 · ${src}</span></h3>
+    <div class="bidx"><div><small>외국인 하루</small><b class="num">${beok(F.f1)}</b></div><div><small>기관 하루</small><b class="num">${beok(F.i1)}</b></div><div><small>외국인 5일</small><b class="num">${beok(F.f5)}</b></div><div><small>기관 5일</small><b class="num">${beok(F.i5)}</b></div></div>
+    <div class="blw b4p"><div><h4 class="up">순매수 업종 (5일)</h4>${ls(F.sec_in, x => esc(x.name))}</div><div><h4 class="down">순매도 업종 (5일)</h4>${ls(F.sec_out, x => esc(x.name))}</div>
+    <div><h4 class="up">순매수 종목 (5일)</h4>${ls(F.stk_in, x => bstk('KR', x))}</div><div><h4 class="down">순매도 종목 (5일)</h4>${ls(F.stk_out, x => bstk('KR', x))}</div></div>
+    <div class="small dim">외국인+기관 합계 · 수급 수집 ${F.n.toLocaleString()}/${F.total.toLocaleString()}종목, 그중 ${bday(F.day)} 자료 ${F.n_day.toLocaleString()}종목</div></div>`;
+}
+function briefContrib(mk) {
+  const c = D.daily.markets[mk]?.contrib; if (!c?.n) return '';
+  const mx = Math.max(...[...c.sec_up, ...c.sec_down].map(s => Math.abs(s.c)), 0.001);
+  const br = s => `<div class="bcb"><span>${esc(s.name)}</span><i><u style="width:${(Math.abs(s.c) / mx * 100).toFixed(0)}%;background:var(--${s.c >= 0 ? 'up' : 'down'})"></u></i><b class="num">${bpp(s.c)}</b></div>`;
+  const st = x => `<div class="brow"><span>${bstk(mk, x)} <small class="num">${b1(x.r1)}</small></span><b class="num">${bpp(x.c)}</b></div>`;
+  return `<div class="card"><h3>${mkT[mk]} 시장을 움직인 곳 <span class="small muted">하루 ${bpp(c.total)} · 상승 ${c.up.toLocaleString()} · 하락 ${c.down.toLocaleString()}</span></h3>
+    ${[...c.sec_up, ...[...c.sec_down].reverse()].map(br).join('')}
+    <div class="blw" style="margin-top:8px"><div><h4 class="up">끌어올린 종목</h4>${c.top.map(st).join('') || '<div class="small dim">없음</div>'}</div><div><h4 class="down">끌어내린 종목</h4>${c.bottom.map(st).join('') || '<div class="small dim">없음</div>'}</div></div>
+    <div class="small dim">${mk === 'KR' ? '코스피+코스닥 전 종목' : 'S&P500 종목'} 시총가중 추정이라 실제 지수 등락과 조금 다를 수 있음</div></div>`;
+}
+function briefQuad(mk) {
+  const q = D.daily.markets[mk]?.quad; if (!q?.turn) return '';
+  const box = (k, t, d, c) => `<div class="bq ${c}"><h4>${t} <small>${q[k].n}종목</small></h4><div class="small muted">${d}</div>${q[k].rows.map(x => `<div class="brow"><span>${bstk(mk, x)}</span><b class="num">${b1(x.r5)} <small>${b1(x.r20)}</small></b></div>`).join('') || '<div class="small dim">없음</div>'}</div>`;
+  return `<div class="card"><h3>${mkT[mk]} 종목 4분면 <span class="small muted">시총 상위 ${mk === 'KR' ? 100 : 150} · 숫자 = 5일, 20일 등락</span></h3><div class="bqs">
+    ${box('turn', '바닥에서 좋아짐', '한 달 약세, 이번 주 강세', 'q1')}${box('strong', '계속 강함', '한 달·이번 주 모두 강세', 'q2')}${box('weak', '계속 약함', '한 달·이번 주 모두 약세', 'q3')}${box('rest', '쉬어 감', '한 달 강세, 이번 주 약세', 'q4')}</div>
+    <div class="small dim">강세·약세는 시장 대비 (시장 5일 ${pct(q.b5)}, 20일 ${pct(q.b20)})</div></div>`;
+}
+function briefAgree(mk) {
+  const a = D.daily.markets[mk]?.agree; if (!a) return '';
+  const ic = v => v === 1 ? '<b class="vg" title="좋음">✓</b>' : v === -1 ? '<b class="vb" title="나쁨">✕</b>' : v === 0 ? '<span class="dim" title="중립">·</span>' : '<span class="dim" title="자료 없음">–</span>';
+  const tb = (rs, t, n) => `<div><h4>${t} <small class="muted">${n}종목</small></h4>${rs.length ? `<table class="bt"><thead><tr><th class="l">종목</th>${a.cols.map(c => `<th>${c}</th>`).join('')}</tr></thead><tbody>${rs.map(r => `<tr><td class="l">${bstk(mk, r)}</td>${r.v.map(v => `<td>${ic(v)}</td>`).join('')}</tr>`).join('')}</tbody></table>` : '<div class="small dim">해당 종목 없음</div>'}</div>`;
+  return `<div class="card"><h3>${mkT[mk]} 여러 기능이 함께 보는 종목</h3><div class="blw b1m agr">${tb(a.good, '함께 좋게', a.n_good)}${tb(a.bad, '함께 나쁘게', a.n_bad)}</div>
+    <div class="small dim">✓ 좋음 · ✕ 나쁨 · · 중립 · – 자료 없음. 좋게 = 3개 이상 좋음·나쁨 0개, 나쁘게 = 2개 이상 나쁨·좋음 0개. 관찰 목록이며 매매 신호가 아님</div></div>`;
+}
+function briefThemes(mk) {
+  const t = D.daily.markets[mk]?.themes || []; if (!t.length) return '';
+  return `<div class="card"><h3>${mkT[mk]} 테마 전광판 <span class="small muted">5일 수익률 순 · 상위와 하위</span></h3><table class="bt thm"><thead><tr><th class="l">테마</th><th>하루</th><th>5일</th><th>20일</th></tr></thead><tbody>
+    ${t.map(g => `<tr><td class="l">${esc(g.name)} ${lblTag(g.label)}</td>${[[g.r1, 5], [g.r5, 12], [g.r20, 30]].map(([v, m]) => `<td class="num" style="${heatBg(isNum(v) ? v * 100 : null, m)}">${pct(v)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`;
+}
+function briefRising() {
+  const R = D.daily.rising; if (!R?.themes?.length) return '';
+  return `<div class="card"><h3>${mkT.KR} 새로 뜬 테마 <span class="small muted">${bday(R.day)} 급등 종목에서 출발</span></h3>${R.themes.map(t => `<div class="brs"><b>${esc(t.name)}</b> ${t.new ? '<span class="tag">신규</span>' : ''} <span class="small muted">${esc(t.type || '')}</span><div>${esc(t.reason || '')}</div>
+    <div class="small">${t.stocks.map(s => `${bstk('KR', s)} ${b1(s.chg)}`).join(' · ')}${t.n > t.stocks.length ? ` 외 ${t.n - t.stocks.length}종목` : ''}</div></div>`).join('')}</div>`;
+}
+function briefHeadline() {
+  const X = D.daily, o = [];
+  for (const [mk, nm] of [['KR', '한국'], ['US', '미국']]) {
+    const m = X.markets[mk]; if (!m) continue;
+    const ix = m.index[0];
+    o.push(`<b>${nm}</b> ${ix ? `${esc(ix.name)} ${b1(ix.r1)}, ` : ''}5일 주도 ${m.lead.slice(0, 2).map(g => esc(g.name)).join('·') || '-'} / 약세 ${m.weak.slice(0, 2).map(g => esc(g.name)).join('·') || '-'}${mk === 'KR' && m.flow?.sec_in?.length ? `, 외국인·기관 순매수 1위 ${esc(m.flow.sec_in[0].name)}` : ''}`);
+  }
+  const J = X.jp;
+  if (J?.sectors?.length) o.push(`<b>일본</b> ${esc(J.index[0]?.name || '')} ${b1(J.index[0]?.r1)}, 5일 주도 ${J.sectors.slice(0, 2).map(g => esc(g.name)).join('·')} / 약세 ${J.sectors.slice(-2).reverse().map(g => esc(g.name)).join('·')}`);
+  return `<div class="card bhl">${o.map(x => `<div>${x}</div>`).join('')}</div>`;
+}
+function briefBody(prt) {     // prt: 인쇄본은 '새로 뜬 테마'를 1쪽으로 올려 두 장에 맞춤
+  const X = D.daily, two = (a, b) => a || b ? `<div class="grid g2 bg">${a}${b}</div>` : '';
+  return `${briefHeadline()}
+    ${X.fails?.length ? `<div class="note small bfail"><b>이번 실행에서 빠지거나 대체된 자료</b><br>${X.fails.map(esc).join('<br>')}</div>` : ''}
+    ${two(briefTop('KR'), briefTop('US'))}<div class="bg">${briefJP()}</div>
+    <div class="bg">${briefFlow()}</div>${prt ? `<div class="bg">${briefRising()}</div>` : ''}
+    ${two(briefContrib('KR'), briefContrib('US'))}
+    ${two(briefQuad('KR'), briefQuad('US'))}
+    ${two(briefAgree('KR'), briefAgree('US'))}
+    ${two(briefThemes('KR'), briefThemes('US'))}
+    ${prt ? '' : `<div class="bg">${briefRising()}</div>`}`;
+}
+function viewBrief() {
+  if (!D.daily?.markets) return $('#app').innerHTML = '<h2>오늘의 브리프</h2><div class="empty">다음 정기 실행부터 만들어집니다.</div>';
+  $('#app').innerHTML = `<div class="brief"><div class="section" style="margin-top:4px"><h2>오늘의 브리프</h2><span class="small muted">${esc(D.daily.asof)} 작성</span><span class="spacer"></span><button class="icon-btn" onclick="printBrief()">PDF로 저장</button></div>${briefBody()}</div>`;
+}
+/* A4 세로 인쇄용: 새 창에 밝은 화면으로 다시 그린 뒤 인쇄 창을 띄움 (휴대폰은 인쇄 → PDF로 저장) */
+async function printBrief() {
+  const w = window.open('', '_blank');
+  if (!w) return alert('팝업이 차단되었습니다. 이 사이트의 팝업을 허용해 주세요.');
+  const css = await fetch('assets/style.css').then(r => r.ok ? r.text() : '').catch(() => '');
+  w.document.open();
+  w.document.write(`<!doctype html><html lang="ko" style="background:#fff"><head><meta charset="utf-8"><title>오늘의 브리프 ${esc(D.daily.asof.slice(0, 10))}</title>
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/static/pretendard.min.css"><style>${css}</style></head>
+    <body class="light bprint"><button class="no-print" onclick="print()">PDF로 저장 / 인쇄</button>
+    <div class="brief"><div class="bph"><h1>오늘의 브리프</h1><span>${esc(D.daily.asof)} 작성 · Quant Desk</span></div>${briefBody(true).replace(/<a class="bs"[^>]*>([\s\S]*?)<\/a>/g, '<b>$1</b>')}</div></body></html>`);
+  w.document.close();
+  w.onload = () => setTimeout(() => w.print(), 400);
 }
 
 /* ---------------- 매크로 ---------------- */
