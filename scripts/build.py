@@ -1105,6 +1105,11 @@ def build():
         dbf = safe(lambda: daily_brief.build(sect, mc, out, com_rows, jp, WARN.msgs, now_kst().strftime("%Y-%m-%d %H:%M")), None, "오늘의 브리프")
         if dbf:
             write_json(os.path.join(C.DATA_DIR, "daily.json"), dbf)
+            # 아침 알림(예약 작업)이 읽는 state/brief.json 에 나라별 한 줄 요약을 함께 넣음
+            for p_ in (os.path.join(C.STATE_DIR, "brief.json"), os.path.join(C.DATA_DIR, "brief.json")):
+                b_ = read_json(p_, None)
+                if b_:
+                    write_json(p_, {**b_, "daily": {"asof": dbf["asof"], "lines": dbf["lines"], "fails": dbf["fails"]}})
         mark("오늘의 브리프·일본")
 
     # ---------- PB 투자 터미널용 요약 (state/ 에 저장 → 저장소에서 바로 읽힘) ----------

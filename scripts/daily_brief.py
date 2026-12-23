@@ -173,6 +173,35 @@ def _index(cards: dict, keys) -> list[dict]:
     return out
 
 
+def _live(mk: str, day: str | None, asof: str) -> bool:
+    """기준일이 오늘이고 장이 아직 안 끝났으면 True → 화면에 '종가' 대신 '장중' 표시 (한국 15:40, 일본 15:40 KST 이후를 종가로 봄)."""
+    return mk in ("KR", "JP") and bool(day) and day == asof[:10] and asof[11:16] < "15:40"
+
+
+def headline(b: dict) -> list[str]:
+    """아침 알림용 나라별 한 줄 (화면 맨 위 요약과 같은 내용)."""
+    pc = lambda v: "-" if _n(v) is None else f"{v * 100:+.1f}%"
+    nm = lambda gs: ", ".join(g["name"] for g in gs[:2]) or "없음"
+    out = []
+    for mk, ko in (("KR", "한국"), ("US", "미국")):
+        m = (b.get("markets") or {}).get(mk)
+        if not m:
+            continue
+        ix = " ".join(f"{x['name']} {pc(x['r1'])}" for x in m["index"][:2])
+        s = f"{ko}({(m['day'] or '-')[5:]} {'장중' if m.get('live') else '종가'}): {ix} · 5일 주도 {nm(m['lead'])} / 약세 {nm(m['weak'])}"
+        si = (m.get("flow") or {}).get("sec_in")
+        out.append(s + (f" · 외국인+기관 5일 순매수 1위 {si[0]['name']}" if si else ""))
+    j = b.get("jp") or {}
+    if j.get("index"):
+        ss = [s for s in j.get("sectors") or [] if _n(s.get("ex5")) is not None]
+        up, dn = [s for s in ss if s["ex5"] > 0], [s for s in reversed(ss) if s["ex5"] < 0]
+        out.append(f"일본({j['day'][5:]} {'장중' if j.get('live') else '종가'}): " + " ".join(f"{x['name']} {pc(x['r1'])}" for x in j["index"]) +
+                   f" · 5일 주도 {nm(up)} / 약세 {nm(dn)}")
+    else:
+        out.append("일본: 이번 실행에서 자료를 받지 못함")
+    return out
+
+
 def build(sect: dict, macro: dict, strat: dict, com: list[dict], jp: dict | None, warns: list[str], asof: str) -> dict:
     cards = macro.get("cards") or {}
     out = {"asof": asof, "markets": {}}
@@ -189,8 +218,10 @@ def build(sect: dict, macro: dict, strat: dict, com: list[dict], jp: dict | None
             "quad": _quad(mk, xs, sect["markets"][mk].get("bench") or {}), "agree": _agree(mk, sect, strat, com), "themes": _themes(mk, sect)}
         if mk == "KR":
             out["markets"][mk]["flow"] = _flow(xs)
+    for mk, m in out["markets"].items():
+        m["live"] = _live(mk, m["day"], asof)
     if jp:
-        out["jp"] = {**jp, "fx": _index(cards, ("JPYKRW",))}
+        out["jp"] = {**jp, "live": _live("JP", jp.get("day"), asof), "fx": _index(cards, ("JPYKRW",))}
     rt = sect.get("rising") or {}
     out["rising"] = {"day": rt.get("day"), "themes": [{k: t.get(k) for k in ("name", "reason", "new", "n", "avg", "type")} |
                                                       {"stocks": [{a: s.get(a) for a in ("code", "name", "chg")} for s in (t.get("stocks") or [])[:3]]}
@@ -199,4 +230,5 @@ def build(sect: dict, macro: dict, strat: dict, com: list[dict], jp: dict | None
     out["mood"] = {"pendulum": {k: pend.get(k) for k in ("score", "rating")}, "liquidity": {k: liq.get(k) for k in ("score", "label")}}
     bad = ("실패", "건너뜀", "못함", "없음")
     out["fails"] = [msg for key, msg in FAIL if any(key in w and any(b in w for b in bad) for w in warns or [])]
+    out["lines"] = headline(out)
     return out

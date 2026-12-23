@@ -166,7 +166,7 @@ const briefLead = (a, w, mk) => `<div class="blw"><div><h4 class="up">주도 업
 function briefTop(mk) {
   const m = D.daily.markets[mk]; if (!m) return '';
   const g = m.regime || {};
-  return `<div class="card"><h3>${mkT[mk]} <span class="small muted">${bday(m.day)} 종가</span></h3>
+  return `<div class="card"><h3>${mkT[mk]} <span class="small muted">${bday(m.day)} ${m.live ? '장중' : '종가'}</span></h3>
     <div class="bhead"><span class="kpi ${g.cls || ''}">${isNum(g.score) ? g.score.toFixed(0) : '-'}</span><div><b class="${g.cls || ''}">${esc(g.label || '-')}</b><div class="small muted">매크로 레짐 점수 · 권장 주식 비중 ${g.exposure ?? '-'}% · 50일선 위 종목 ${isNum(m.breadth) ? m.breadth.toFixed(0) + '%' : '-'}</div></div></div>
     ${briefIndex(m.index)}${briefLead(m.lead, m.weak, mk)}<div class="small dim">업종 = 최근 5거래일, 시장 대비 초과수익</div></div>`;
 }
@@ -174,7 +174,7 @@ function briefJP() {
   const J = D.daily.jp;
   if (!J?.top) return `<div class="card"><h3>${mkT.JP}</h3><div class="empty">이번 실행에서 일본 자료를 받지 못했습니다.</div></div>`;
   const s = J.sectors || [], up = s.filter(x => x.ex5 > 0).slice(0, 3), dn = s.filter(x => x.ex5 < 0).slice(-3).reverse();
-  return `<div class="card"><h3>${mkT.JP} <span class="small muted">${bday(J.day)} 종가 · ${esc(J.src)}</span></h3>
+  return `<div class="card"><h3>${mkT.JP} <span class="small muted">${bday(J.day)} ${J.live ? '장중' : '종가'} · ${esc(J.src)}</span></h3>
     <div class="blw b1m"><div>${briefIndex([...J.index, ...(J.fx || [])])}${briefLead(up, dn)}
       <div class="small dim">업종 = 도쿄 상장 TOPIX-17 업종 ETF, 최근 5거래일 TOPIX 대비${J.stale ? ` · 최근 체결이 없는 ${J.stale}개 업종 제외` : ''}</div></div>
     <div><h4>시가총액 상위 10종목</h4><table class="bt"><thead><tr><th class="l">종목</th><th>종가(엔)</th><th>하루</th><th>5일</th><th>시총</th></tr></thead><tbody>
