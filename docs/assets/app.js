@@ -1103,10 +1103,12 @@ function liveBlock() {
       <td class="num">${price(s.entry, s.market)}</td><td class="num">${price(s.stop, s.market)}</td><td class="num">${price(s.target, s.market)}</td>
       <td class="l"><span class="tag">${s.status}</span></td><td class="num ${cls(s.ret)}">${pct(s.ret)}</td><td class="num">${sgn(s.r_mult)}</td></tr>`).join('')}</tbody></table></div>`;
 }
+const VT = [['sig', '추세 신호', sgBlock], ['bt', 'DART 백테스트', btBlock], ['lpt', '저PBR 점수', lptBlock], ['live', '실시간 신호', liveBlock]];
 function viewVerify() {
+  const cur = VT.find(t => t[0] === UI.vt) || VT[0];
   $('#app').innerHTML = `${hubTabs('verify')}<h2>검증 · 백테스트</h2>
-    ${toc([['sig', '추세 신호 검증'], ['bt', 'DART 백테스트'], ['lpt', '저PBR 점수 검증'], ['live', '실시간 신호 성과']])}
-    ${secFrom('sig', sgBlock())}${secFrom('bt', btBlock())}${secFrom('lpt', lptBlock())}${secFrom('live', liveBlock())}`;
+    <div class="subtabs" role="tablist">${VT.map(([k, n]) => `<button role="tab" aria-selected="${k === cur[0]}" class="${k === cur[0] ? 'on' : ''}" onclick="UI.vt='${k}';viewVerify()">${n}</button>`).join('')}</div>
+    ${cur[2]()}`;
   drawBtChart();
   const sgt = $('#sgt'); if (sgt) sgt.onclick = e => { if (e.target.dataset.v) { SG_SEL = e.target.dataset.v; viewVerify(); } };
 }
