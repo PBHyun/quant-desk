@@ -4,8 +4,13 @@ import home as H, data_flows as F, data_macro as M
 from strategies import regime as R
 from util import safe
 def p(*a): print("RT", *a)
-p("inv", json.dumps(H.investors(), ensure_ascii=False))
-for s in ("01","02"): p("tbl", s, H._naver_inv(s).tail(3).to_dict("records"))
+import io, pandas as pd
+from util import session
+for sosok in ("01", "02"):
+    r = session().get("https://finance.naver.com/sise/investorDealTrendDay.naver", timeout=20, params={"bizdate": "20261224", "sosok": sosok, "page": 1}, headers={"Referer": "https://finance.naver.com/sise/sise_trans_style.naver"})
+    r.encoding = "euc-kr"; p("raw", sosok, r.status_code, len(r.text), repr(r.text[:200]))
+    for t in pd.read_html(io.StringIO(r.text))[:2]: p("tb", t.shape, list(t.columns)); p(t.head(5).values.tolist())
+p("inv", safe(H.investors, None, "inv"))
 t=time.time(); w = H.why({"KR":{"day":"2026-12-24","moves":"코스피 +0.5%, 코스닥 -0.6%"},"US":{"day":"2026-12-23","moves":"S&P 500 +0.8%, 나스닥100 +1.2%, 필라델피아 반도체 +1.7%"},"JP":{"day":"2026-12-24","moves":"닛케이225 +0.5%"}})
 p("why sec", round(time.time()-t))
 for mk, xs in w.items():
