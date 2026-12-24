@@ -242,6 +242,9 @@ def build(sect: dict, macro: dict, strat: dict, com: list[dict], jp: dict | None
         m = out["markets"].get(mk) or {}
         if m.get("day") and m.get("prev") and len(pd.bdate_range(m["prev"], m["day"])) > 2:
             out["fails"].append(f"{ko} 하루 등락은 {m['prev'][5:].replace('-', '/')} 종가 대비 (그 사이 평일은 휴장이거나 시세 누락)")
+        nx = max((x["day"] for x in m.get("index") or [] if x["key"] in IDX), default=None)
+        if mk == "US" and nx and m.get("day") and nx > m["day"]:
+            out["fails"].append(f"{ko} 종목 시세가 {m['day'][5:].replace('-', '/')} 기준으로 지수({nx[5:].replace('-', '/')})보다 늦음 → 업종·종목 칸은 하루 전 값")
         old = [x["name"] for x in m.get("index") or [] if x.get("bad")]
         if old:
             out["fails"].append(f"{ko} 지수 {', '.join(old)}: 최신 자료가 아니어서 하루 등락을 비움")

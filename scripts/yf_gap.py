@@ -6,12 +6,13 @@ import pandas as pd
 from util import log, now_kst, safe
 
 TZ = {"US": "America/New_York", "JP": "Asia/Tokyo", "CN": "Asia/Shanghai"}
+CLOSE = {"US": "16:20", "JP": "15:45", "CN": "15:15"}     # 현지 시각이 이때를 지나면 그날도 끝난 거래일로 봄
 MIN_BARS = 3
 
 
 def _missing(idx: pd.DatetimeIndex, today: pd.Timestamp, back: int = 7) -> list[pd.Timestamp]:
-    """최근 back일 안에서 평일인데 일봉이 없는 날 (오늘 제외)."""
-    days = pd.bdate_range(max(today - pd.Timedelta(days=back), idx[0]), today - pd.Timedelta(days=1))
+    """최근 back일 안에서 평일인데 일봉이 없는 날. today = 장이 끝난 마지막 날짜(포함)."""
+    days = pd.bdate_range(max(today - pd.Timedelta(days=back), idx[0]), today)
     have = set(pd.DatetimeIndex(idx).normalize())
     return [d for d in days if d not in have]
 
@@ -42,7 +43,8 @@ def fill(data: dict[str, pd.DataFrame], market: str = "US", label: str = "") -> 
     if not data:
         return data
     tz = TZ[market]
-    today = pd.Timestamp(now_kst()).tz_convert(tz).tz_localize(None).normalize()
+    loc = pd.Timestamp(now_kst()).tz_convert(tz).tz_localize(None)
+    today = loc.normalize() - pd.Timedelta(days=0 if loc.strftime("%H:%M") >= CLOSE[market] else 1)
     need = {t: m for t, d in data.items() if len(d) and (m := _missing(d.index, today))}
     if not need:
         return data
