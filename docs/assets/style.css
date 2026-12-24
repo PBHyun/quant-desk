@@ -327,3 +327,11 @@ h3+.hr{border-top:0}
   #subnav{padding:4px 10px 0}#subnav .hubtabs a{font-size:14.5px;padding:9px 2px}
   .subtabs.mt{grid-template-columns:repeat(4,1fr);gap:4px}.subtabs.mt button{padding:9px 2px;font-size:14px;border-radius:8px}
 }
+
+/* ---- 12/24 국면 카드: 브리핑 + 작은 지수 차트 ---- */
+.chv{font-style:normal;color:var(--dim);font-weight:500}
+.hv{display:grid;gap:18px}.hb{margin:14px 0 0;font-size:16px;line-height:1.5}.hb>div{display:grid;grid-template-columns:66px 1fr;padding:5px 0}.hb dt{color:var(--sub);font-size:14.5px}.hb dd{margin:0;word-break:keep-all}
+.hch{min-width:0}.hct,.hcx{display:flex;justify-content:space-between;align-items:center;gap:8px}.hct{font-size:15px}.hct button{background:none;border:0;color:var(--dim);font:inherit;font-size:13.5px;padding:7px 6px;cursor:pointer}.hct button.on{color:var(--text);font-weight:700}
+.hch svg{display:block;width:100%;height:130px;cursor:pointer}.hcx{font-size:12.5px;color:var(--sub);margin-top:4px}
+.wkn{display:inline-block;width:24px;color:var(--accent)}#wkcal .hm2{margin-bottom:-6px}
+@media (min-width:1000px){.hv{grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:32px;align-items:center}.hch svg{height:170px}}
