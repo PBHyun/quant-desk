@@ -8,7 +8,7 @@ import numpy as np
 import pandas as pd
 
 import config as C
-from util import log, now_kst, safe, session, num
+from util import log, now_kst, read_json, safe, session, num, write_json
 
 
 def _yahoo_closes(tickers: list[str], period="3y") -> dict[str, pd.Series]:
@@ -324,11 +324,22 @@ def collect() -> tuple[dict, dict]:
     key = os.environ.get("ECOS_API_KEY")
     if key:
         end = now_kst().strftime("%Y%m%d")
+        epath = os.path.join(C.STATE_DIR, "ecos.json")          # 한국은행 서버가 안 열릴 때 쓸 마지막 값
+        ecache, down = read_json(epath, {}) or {}, False
         for k, (stat, cyc, item, name, group, unit) in C.ECOS_SERIES.items():
-            s = safe(lambda: _ecos(key, stat, cyc, item, start.replace("-", ""), end), None, f"ECOS {k}")
+            s = None if down else safe(lambda: _ecos(key, stat, cyc, item, start.replace("-", ""), end), None, f"ECOS {k}")
+            if s is not None and len(s):
+                ecache[k] = [[i.strftime("%Y-%m-%d"), float(v)] for i, v in s.iloc[-800:].items()]
+            else:
+                down = True                                      # 한 번 막히면 나머지는 기다리지 않고 저장분 사용
+                old = [r for r in ecache.get(k) or []]
+                if old and (now_kst().replace(tzinfo=None) - pd.Timestamp(old[-1][0])).days <= (10 if cyc == "D" else 60):
+                    s = pd.Series([v for _, v in old], index=pd.to_datetime([d for d, _ in old]))
+                    log.info("ECOS %s: 저장해 둔 값 사용 (%s)", k, old[-1][0])
             if s is not None and len(s):
                 raw[k] = s
                 cards[k] = describe(k, s, name, group, unit, "한국은행 ECOS")
+        write_json(epath, ecache)
     else:
         log.info("ECOS_API_KEY 없음 → 국고채 금리 생략")
 
