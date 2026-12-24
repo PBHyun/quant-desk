@@ -177,7 +177,7 @@ function briefJP() {
   return `<div class="card"><h3>${mkT.JP} <span class="small muted">${bday(J.day)} ${J.live ? '장중' : '종가'} · ${esc(J.src)}</span></h3>
     <div class="blw b1m"><div>${briefIndex([...J.index, ...(J.fx || [])])}${briefLead(up, dn)}
       <div class="small dim">업종 = 도쿄 상장 TOPIX-17 업종 ETF, 최근 5거래일 TOPIX 대비${J.stale ? ` · 최근 체결이 없는 ${J.stale}개 업종 제외` : ''}</div></div>
-    <div><h4>시가총액 상위 10종목</h4><table class="bt"><thead><tr><th class="l">종목</th><th>종가(엔)</th><th>하루</th><th>5일</th><th>시총</th></tr></thead><tbody>
+    <div><h4>시가총액 상위 10종목</h4><table class="bt jpt"><thead><tr><th class="l">종목</th><th>종가(엔)</th><th>하루</th><th>5일</th><th>시총</th></tr></thead><tbody>
       ${J.top.map((x, i) => `<tr><td class="l">${i + 1}. ${bstk('JP', x)}</td><td class="num">${f2(x.last, 0)}</td><td class="num">${b1(x.r1)}</td><td class="num">${b1(x.r5)}</td><td class="num">${(x.mcap / 1e12).toFixed(1)}조엔</td></tr>`).join('') || '<tr><td colspan="5">시가총액 자료 없음</td></tr>'}</tbody></table></div></div></div>`;
 }
 function briefFlow() {
@@ -202,8 +202,8 @@ function briefContrib(mk) {
 }
 function briefQuad(mk) {
   const q = D.daily.markets[mk]?.quad; if (!q?.turn) return '';
-  const box = (k, t, d, c) => `<div class="bq ${c}"><h4>${t} <small>${q[k].n}종목</small></h4><div class="small muted">${d}</div>${q[k].rows.map(x => `<div class="brow"><span>${bstk(mk, x)}</span><b class="num">${b1(x.r5)} <small>${b1(x.r20)}</small></b></div>`).join('') || '<div class="small dim">없음</div>'}</div>`;
-  return `<div class="card"><h3>${mkT[mk]} 종목 4분면 <span class="small muted">시총 상위 ${mk === 'KR' ? 100 : 150} · 숫자 = 5일, 20일 등락</span></h3><div class="bqs">
+  const box = (k, t, d, c) => `<div class="bq ${c}"><h4>${t} <small>${q[k].n}종목</small></h4><div class="small muted">${d}</div>${q[k].rows.length ? '<div class="bqr bqh"><span></span><small>5일</small><small>20일</small></div>' : ''}${q[k].rows.map(x => `<div class="bqr"><span>${bstk(mk, x)}</span><b class="num">${b1(x.r5)}</b><b class="num sub2">${b1(x.r20)}</b></div>`).join('') || '<div class="small dim">없음</div>'}</div>`;
+  return `<div class="card"><h3>${mkT[mk]} 종목 4분면 <span class="small muted">시총 상위 ${mk === 'KR' ? 100 : 150}</span></h3><div class="bqs">
     ${box('turn', '바닥에서 좋아짐', '한 달 약세, 이번 주 강세', 'q1')}${box('strong', '계속 강함', '한 달·이번 주 모두 강세', 'q2')}${box('weak', '계속 약함', '한 달·이번 주 모두 약세', 'q3')}${box('rest', '쉬어 감', '한 달 강세, 이번 주 약세', 'q4')}</div>
     <div class="small dim">강세·약세는 시장 대비 (시장 5일 ${pct(q.b5)}, 20일 ${pct(q.b20)})</div></div>`;
 }
@@ -236,16 +236,23 @@ function briefHeadline() {
   return `<div class="card bhl">${o.map(x => `<div>${x}</div>`).join('')}</div>`;
 }
 function briefBody(prt) {     // prt: 인쇄본은 '새로 뜬 테마'를 1쪽으로 올려 두 장에 맞춤
-  const X = D.daily, two = (a, b) => a || b ? `<div class="grid g2 bg">${a}${b}</div>` : '';
+  const X = D.daily, two = (a, b) => a || b ? `<div class="grid g2 bg">${a}${b}</div>` : '',
+    duo = (a, b) => a || b ? `<div class="grid g2 bg duo"><div class="dkr">${a}</div><div class="dus">${b}</div></div>` : '';
   return `${briefHeadline()}
     ${X.fails?.length ? `<div class="note small bfail"><b>이번 실행에서 빠지거나 대체된 자료</b><br>${X.fails.map(esc).join('<br>')}</div>` : ''}
     ${two(briefTop('KR'), briefTop('US'))}<div class="bg">${briefJP()}</div>
     <div class="bg">${briefFlow()}</div>${prt ? `<div class="bg">${briefRising()}</div>` : ''}
-    ${two(briefContrib('KR'), briefContrib('US'))}
-    ${two(briefQuad('KR'), briefQuad('US'))}
-    ${two(briefAgree('KR'), briefAgree('US'))}
-    ${two(briefThemes('KR'), briefThemes('US'))}
+    ${prt ? '' : `<div class="bsw"><span class="small muted">종목·업종 자세히</span><div class="seg"><button class="on" onclick="briefMk('KR',this)">${mkT.KR}</button><button onclick="briefMk('US',this)">${mkT.US}</button></div></div>`}
+    ${duo(briefContrib('KR'), briefContrib('US'))}
+    ${duo(briefQuad('KR'), briefQuad('US'))}
+    ${duo(briefAgree('KR'), briefAgree('US'))}
+    ${duo(briefThemes('KR'), briefThemes('US'))}
     ${prt ? '' : `<div class="bg">${briefRising()}</div>`}`;
+}
+// 좁은 화면(폰·폴드)에서는 아래쪽 칸을 한 나라씩 보여줌
+function briefMk(mk, el) {
+  document.querySelector('.brief').classList.toggle('us', mk === 'US');
+  el.parentNode.querySelectorAll('button').forEach(b => b.classList.toggle('on', b === el));
 }
 function viewBrief() {
   if (!D.daily?.markets) return $('#app').innerHTML = '<h2>오늘의 브리프</h2><div class="empty">다음 정기 실행부터 만들어집니다.</div>';
