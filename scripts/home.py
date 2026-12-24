@@ -204,7 +204,7 @@ def big_earnings(stocks: dict, days: int = 45) -> list[dict]:
     """대형주 실적 발표일 (한국 시총 20위·미국 20위). 한국은 1년 전 같은 시기 잠정실적 공시일 + 364일 추정, 미국은 야후 일정(한국시간)."""
     now = now_kst()
     today, out = now.date(), []
-    top = lambda mk, n: sorted((s for k, s in stocks.items() if k.startswith(mk + ":") and s.get("mcap") and not (mk == "KR" and str(s["code"])[-1] != "0") and s["code"] != "GOOG"),
+    top = lambda mk, n: sorted((s for k, s in stocks.items() if k.startswith(mk + ":") and s.get("mcap") and not (mk == "KR" and str(s["code"])[-1] != "0") and s["code"] not in ("GOOG", "SKHY")),
                                key=lambda s: -s["mcap"])[:n]
     fund = read_json(os.path.join(C.STATE_DIR, "us_fundamentals.json"), {}) or {}
     for n, s in enumerate(top("US", 20)):
