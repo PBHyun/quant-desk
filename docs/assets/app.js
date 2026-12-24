@@ -218,14 +218,20 @@ function viewHome() {
 const calKo = t => String(t || '').replace(/\bBOJ Gov Ueda Speaks\b/, '일본은행 우에다 총재 연설').replace(/\b(?:FOMC|Fed) (?:Member|Chair) (\w+) Speaks\b/, '연준 $1 연설').replace(/\bECB President Lagarde Speaks\b/, '유럽중앙은행 라가르드 총재 연설').replace(/ Speaks$/, ' 연설');
 function calNext(M) {
   const now = new Date(Date.now() + 9 * 3600e3).toISOString(), today = now.slice(0, 10), hm = now.slice(11, 16);
-  return {today, ev: (M?.calendar?.events || []).map((e, i) => ({...e, i})).filter(e => e.date > today || (e.date === today && (!e.time || e.time >= hm))).filter(e => (e.imp || 2) >= 2).sort((a, b) => (a.date + (a.time || '99')).localeCompare(b.date + (b.time || '99'))).filter((e, i, A) => A.findIndex(x => x.title === e.title && x.country === e.country) === i)};
+  const all = (M?.calendar?.events || []).map((e, i) => ({...e, i})).filter(e => e.date > today || (e.date === today && (!e.time || e.time >= hm))).filter(e => (e.imp || 2) >= 2).sort((a, b) => (a.date + (a.time || '99')).localeCompare(b.date + (b.time || '99')));
+  // wk: 같은 지표가 5일 안에 또 나오면 휴일로 당겨진 발표의 중복으로 보고 뺌
+  const same = (x, e) => x.title === e.title && x.country === e.country, wk = [];
+  for (const e of all) if (!wk.some(x => same(x, e) && Date.parse(e.date) - Date.parse(x.date) < 5 * 864e5)) wk.push(e);
+  return {today, wk, ev: all.filter((e, i, A) => A.findIndex(x => same(x, e)) === i)};
 }
 /* 시황 요약 맨 아래: 앞으로 7일 안의 주요 일정 3개 (중요도 순으로 고른 뒤 날짜순) */
 async function weekCal() {
   const M = await mmLoad(), box = $('#wkcal'); if (!box) return;
-  const {today, ev} = calNext(M), end = new Date(Date.parse(today) + 6 * 864e5).toISOString().slice(0, 10), key = e => e.date + (e.time || '99');
-  const top = ev.filter(e => e.date <= end).sort((a, b) => (b.imp || 2) - (a.imp || 2) || key(a).localeCompare(key(b))).slice(0, 3).sort((a, b) => key(a).localeCompare(key(b)));
-  box.innerHTML = `<div class="small muted">${fd(today)}~${fd(end)} · 한국시간</div>${top.map((e, n) => hrow(`<b class="wkn">${n + 1}</b>${e.country ? esc(e.country) + ' ' : ''}${esc(calKo(e.title))}`, `${e.date === today ? '오늘' : `${fd(e.date)}(${'일월화수목금토'[new Date(e.date + 'T00:00:00Z').getUTCDay()]})`} ${esc(e.time || '')}`, '', `mmEvent(${e.i})`)).join('') || `<p class="hs">${M ? '7일 안에 예정된 주요 일정 없음' : '일정 자료 수집 실패'}</p>`}<a class="hm2" href="javascript:void(0)" onclick="UI.mt='cal';mtApply();scrollTo(0,0)">일정 전체 보기</a>`;
+  const {today, wk: ev} = calNext(M), end = new Date(Date.parse(today) + 6 * 864e5).toISOString().slice(0, 10), key = e => e.date + (e.time || '99');
+  const top = ev.filter(e => e.date <= end).sort((a, b) => (b.imp || 2) - (a.imp || 2) || key(a).localeCompare(key(b))).slice(0, 3);
+  const n7 = top.length; if (n7 < 3) top.push(...ev.filter(e => e.date > end).slice(0, 3 - n7));      // 한산한 주는 그다음 일정으로 채움
+  top.sort((a, b) => key(a).localeCompare(key(b)));
+  box.innerHTML = `<div class="small muted">${fd(today)}~${fd(end)} · 한국시간${top.length > n7 ? ` · 7일 안 ${n7}건, 이후 일정 포함` : ''}</div>${top.map((e, n) => hrow(`<b class="wkn">${n + 1}</b>${e.country ? esc(e.country) + ' ' : ''}${esc(calKo(e.title))}`, `${e.date === today ? '오늘' : `${fd(e.date)}(${'일월화수목금토'[new Date(e.date + 'T00:00:00Z').getUTCDay()]})`} ${esc(e.time || '')}`, '', `mmEvent(${e.i})`)).join('') || `<p class="hs">${M ? '예정된 주요 일정 없음' : '일정 자료 수집 실패'}</p>`}<a class="hm2" href="javascript:void(0)" onclick="UI.mt='cal';mtApply();scrollTo(0,0)">일정 전체 보기</a>`;
 }
 async function homeCal() {
   const M = await mmLoad(), box = $('#hcal'); if (!box) return;
@@ -418,7 +424,7 @@ function viewMacro() {
     ${notable.length ? sec('notable', '눈에 띄는 변동', '하루 변동폭이 최근 1년 상위 5%', `<div class="grid gcards">${notable.map(mcard).join('')}</div>`) : ''}
     ${sec('mkt', '시장 지표', '지수·금리·환율·원자재·신용 · 카드를 누르면 차트', mk)}
     <div id="mmwrap"><div class="empty">경제지표·일정 불러오는 중…</div></div>
-    ${sec('week', '주간 일정', '앞으로 7일 주요 일정 3개', '<div class="card" id="wkcal"><div class="small muted">불러오는 중…</div></div>')}`;
+    ${sec('week', '주간 일정', '주요 일정 3개', '<div class="card" id="wkcal"><div class="small muted">불러오는 중…</div></div>')}`;
   F.after();
   mtApply();
   renderMM();
