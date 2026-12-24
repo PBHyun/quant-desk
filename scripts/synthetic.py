@@ -290,3 +290,14 @@ def flows():
                                                                                       ("주식형", "주식형", 1.2e14, -.02), ("특별자산", "특별자산(인프라 등)", 1.4e14, .015), ("합계", "전체", 1.2e15, .02))]},
           "cma": {"asof": kd[-1].strftime("%Y-%m-%d"), "now": 9.6e13, "chg20": 2.1e12, "chg5": 4e11, "series": []}}
     return {"etf": etf, "ici": ic, "cftc": cf, "kr": kr, "signals": F.signals(etf, ic, cf, kr), "notes": "DEMO 합성 자료 (실제 수치 아님)"}
+
+
+def jp():
+    """오늘의 브리프 일본 칸 데모."""
+    import data_jp
+    r = np.random.default_rng(7)
+    day = pd.Timestamp.today().normalize().strftime("%Y-%m-%d")
+    row = lambda c, n, v: {"code": c.replace(".T", ""), "name": n, "last": v, "r1": r.normal(0, .012), "r5": r.normal(0, .03), "r20": r.normal(0, .06), "day": day}
+    secs = sorted([{**row(t, n, 30000.0), "ex5": r.normal(0, .02)} for t, n in data_jp.SECTORS.items()], key=lambda x: -x["ex5"])
+    top = [{**row(t, n, 3000.0), "mcap": (50 - 3 * i) * 1e12} for i, (t, n) in enumerate(list(data_jp.LARGE.items())[:10])]
+    return {"day": day, "index": [row(t, n, 40000.0) for t, n in data_jp.INDEX], "bench5": 0.0, "sectors": secs, "stale": 0, "top": top, "src": "DEMO"}

@@ -1063,6 +1063,10 @@ def build():
                                          "r5": g.get("r5"), "r20": g.get("r20"), "ytd": g.get("ytd")})
             lead.sort(key=lambda x: -(x["r20"] or -9))
             return {"asof": sect["asof"], "site": "https://pbhyun.github.io/quant-desk/#sector",
+                    "rising": {"day": (sect.get("rising") or {}).get("day"), "hist": (sect.get("rising") or {}).get("hist"),
+                               "themes": [{k: t[k] for k in ("name", "reason", "new", "days", "known", "n", "avg", "type")} | {"stocks": t["stocks"][:4]}
+                                          for t in (sect.get("rising") or {}).get("themes", [])[:8]],
+                               "reg": (sect.get("rising") or {}).get("reg") or []},
                     "news_spike": [{k: x.get(k) for k in ("name", "n", "avg7", "tone")} | {"head": (x["heads"] or [{}])[0].get("title")}
                                    for x in nw.get("themes", []) if x.get("spike")],
                     "news_top": [{k: x.get(k) for k in ("name", "n", "avg7", "tone")} | {"heads": [h["title"] for h in x["heads"][:2]]}
@@ -1087,6 +1091,26 @@ def build():
             ap = os.path.join(C.DATA_DIR, "alerts.json")
             prev_new = (read_json(ap, {}) or {}).get("new", 0)
             write_json(ap, {"recent": recent, "new": prev_new + len(s_alerts)})
+
+    # ---------- 오늘의 브리프 (첫 화면): 한국·미국·일본 한 장 요약 ----------
+    if sect:
+        import daily_brief
+        import data_jp
+        if d["mode"] == "LIVE":
+            jp = safe(data_jp.collect, {}, "일본 요약") or {}
+        else:
+            import synthetic as S
+            jp = S.jp()
+        mc = {**d["macro"], "regime": {"KR": kr_reg, "US": us_reg}, "breadth": breadth, "pendulum": pend, "liquidity": liq}
+        dbf = safe(lambda: daily_brief.build(sect, mc, out, com_rows, jp, WARN.msgs, now_kst().strftime("%Y-%m-%d %H:%M"), d["mode"]), None, "오늘의 브리프")
+        if dbf:
+            write_json(os.path.join(C.DATA_DIR, "daily.json"), dbf)
+            # 아침 알림(예약 작업)이 읽는 state/brief.json 에 나라별 한 줄 요약을 함께 넣음
+            for p_ in (os.path.join(C.STATE_DIR, "brief.json"), os.path.join(C.DATA_DIR, "brief.json")):
+                b_ = read_json(p_, None)
+                if b_:
+                    write_json(p_, {**b_, "daily": {"asof": dbf["asof"], "lines": dbf["lines"], "fails": dbf["fails"]}})
+        mark("오늘의 브리프·일본")
 
     # ---------- PB 투자 터미널용 요약 (state/ 에 저장 → 저장소에서 바로 읽힘) ----------
     import pb_export

@@ -74,6 +74,10 @@ def _rss(q: str, win: str = "when:1d") -> list[dict]:
     return out
 
 
+# 약어·종목명이 겹쳐 섞이는 스포츠 기사 (12/24: 'AI 서버 MLB' 에 메이저리그 야구)
+SPORTS = re.compile(r"메이저리그|MLB\s*(?:커미셔너|통산|\d|드래프트|올스타|진출|팀|구단)|NPB|KBO|프로야구|프로축구|K리그|투수|타자|홈런|외야수|내야수|포수|월드시리즈|일본시리즈|샐러리캡|샐러리 캡|e스포츠|챔피언스리그")
+
+
 def _norm(t: str) -> str:
     return re.sub(r"\s+", " ", re.sub(r"[^\w가-힣%]", " ", t)).strip().lower()
 
@@ -136,7 +140,7 @@ def build(themes: list[dict], names: dict, mode: str | None) -> dict:
     # (12/22) 같은 이야기는 1건으로 합치고, 내린 이야기만 있는 제목은 관심도에서 뺌
     from rising_themes import dedupe, is_neg
     n_raw = len(arts)
-    al = dedupe([a for a in arts.values() if not is_neg(a["title"])])
+    al = dedupe([a for a in arts.values() if not is_neg(a["title"]) and not SPORTS.search(a["title"])])
     # 테마 매칭 (제목에 키워드나 종목명이 들어간 기사)
     out = []
     for t in themes:

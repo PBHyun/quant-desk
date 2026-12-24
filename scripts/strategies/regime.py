@@ -198,7 +198,7 @@ def liquidity(r: dict) -> dict:
     # 지급준비금: 수준(3조$ 안팎이 단기자금시장 경색 경계로 흔히 거론됨) + 3개월 방향
     rs = r.get("RESERVES")
     if rs is not None and len(rs.dropna()):
-        lvl = float(rs.dropna().iloc[-1]) / 1000          # $bn → $tn
+        lvl = float(rs.dropna().iloc[-1])                 # $tn
         rc = _chg(rs, 91)
         sig = 0.5 * float(np.clip((lvl - 3.0) / 0.3, -1, 1)) + (0.5 * float(np.clip(rc / 0.05, -1, 1)) if not np.isnan(rc) else 0)
         c.append(_comp("지급준비금 (3조$ 경계)", sig, 1.5, lvl, f"${lvl:.2f}T · 3M {rc * 100:+.1f}%" if not np.isnan(rc) else f"${lvl:.2f}T"))

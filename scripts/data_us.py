@@ -256,6 +256,8 @@ def prices(tickers: list[str], period: str = "2y") -> dict[str, pd.DataFrame]:
             except Exception:
                 pass
         time.sleep(1)
+    import yf_gap
+    out = safe(lambda: yf_gap.fill(out, "US", "미국 종목"), out, "미국 일봉 누락 보정") or out
     log.info("미국 일봉 %d 종목 수집", len(out))
     return out
 

@@ -1,7 +1,7 @@
 """어제 새로 뜬 테마 (12/22): 뉴스가 아니라 '실제로 오른 종목'에서 출발해 이유를 기사로 찾는다.
 
 기존 뉴스 방식은 이미 등록한 테마 이름으로 검색해 새 테마를 놓치고 대형주 기사에 쏠렸다. 그래서
- ① 직전 거래일 +5% 이상·거래대금 100억 이상, 또는 상한가(+29% 이상)·30억 이상 국내 종목 (시총 상위 30위 제외)
+ ① 직전 거래일 +5% 이상·거래대금 100억 이상, 또는 상한가권(+25% 이상)·30억 이상 국내 종목 (시총 상위 30위 제외)
  ② 종목마다 그날 이후 기사 제목 검색 → 같은 내용 1건으로 합치고 하락 기사 제외
  ③ Claude 가 제목을 읽고 오른 이유가 같은 종목끼리 묶음 (키가 없거나 실패하면 같은 소분류 3종목 이상으로 대체)
  ④ 최근 30일 기록(state/rising_themes.json)에 없고 themes.txt 에도 없으면 '신규'
@@ -22,7 +22,7 @@ from util import log, now_kst, read_json, safe, session, write_json
 STATE = os.path.join(C.STATE_DIR, "rising_themes.json")
 MIN_CHG = float(os.environ.get("QD_RISE_CHG", 0.05))        # 하루 상승률 하한
 MIN_TV = float(os.environ.get("QD_RISE_TV", 100e8))         # 하루 거래대금 하한(원)
-LIMIT_UP, MIN_TV_LIMIT = 0.29, float(os.environ.get("QD_RISE_TV_LIMIT", 30e8))   # 상한가 종목은 거래대금 기준을 낮춤
+LIMIT_UP, MIN_TV_LIMIT = 0.25, float(os.environ.get("QD_RISE_TV_LIMIT", 30e8))   # 상한가권은 거래대금 기준을 낮춤. 네이버 종가는 KRX 종가와 조금 달라(12/21 마크로젠 KRX 30.0% ↔ 네이버 28.1%) 25%부터
 TOP_EXCL = 30            # 시총 상위 이만큼은 제외 (삼성전자·하이닉스 등)
 MAX_STOCKS = 120
 HIST_DAYS = 30
@@ -88,8 +88,8 @@ def movers(ctxs: list[dict], rows: dict) -> tuple[str | None, list[dict]]:
 
 
 def rule(chg, tv):
-    """급등 기준 (숫자·표 모두). KRX 가격제한폭(30%) 밖은 신규상장·권리락 등이라 제외."""
-    return (chg >= MIN_CHG) & (chg <= 0.305) & ((tv >= MIN_TV) | ((chg >= LIMIT_UP) & (tv >= MIN_TV_LIMIT)))
+    """급등 기준 (숫자·표 모두). 가격제한폭(30%, 종가 차이 감안 35%) 밖은 신규상장·권리락 등이라 제외."""
+    return (chg >= MIN_CHG) & (chg <= 0.35) & ((tv >= MIN_TV) | ((chg >= LIMIT_UP) & (tv >= MIN_TV_LIMIT)))
 
 
 def pick(cand: list[dict]) -> list[dict]:

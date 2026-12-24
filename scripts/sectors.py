@@ -222,6 +222,8 @@ def _stock_row(c: dict, d: dict) -> dict:
     import us_names_ko
     nm = us_names_ko.KO.get(c["code"]) if c["market"] == "US" else None
     r = {"code": c["code"], "name": nm or c["name"], "name_en": c["name"] if nm else None, "mk": c["market"], "ex": c.get("exchange", ""), "price": _f(px, 4),
+         "day": pd.Timestamp(cl.index[-1]).strftime("%Y-%m-%d"),
+         "pday": pd.Timestamp(cl.index[-2]).strftime("%Y-%m-%d") if len(cl) > 1 else None,
          "chg1d": _f(cl.iloc[-1] / cl.iloc[-2] - 1) if len(cl) > 1 else None, "extra": bool(c.get("extra"))}
     for n in HORIZONS:
         r[f"r{n}"] = _f(cl.iloc[-1] / cl.iloc[-n - 1] - 1) if len(cl) > n else None
@@ -289,6 +291,16 @@ def _stock_row(c: dict, d: dict) -> dict:
                 return float((fl[q].fillna(0) * cl.reindex(fl.index).ffill()).fillna(0).tail(5).sum())
             return None
         r["f5"], r["i5"] = _f(amt5("foreign_amt", "foreign"), 0), _f(amt5("inst_amt", "inst"), 0)
+        # 마지막 하루 순매수 금액·날짜·출처 (오늘의 브리프: 수집률과 기준일 표시용)
+        z = fl.iloc[-1]
+        zd = pd.Timestamp(fl.index[-1])
+        r["fday"] = zd.strftime("%Y-%m-%d")
+        krx = "foreign_amt" in fl and z.get("foreign_amt") == z.get("foreign_amt") and z.get("foreign_amt") is not None
+        r["fsrc"] = "krx" if krx else "est"
+        pz = cl.reindex([zd]).iloc[0]
+        for k, a_, q_ in (("f1", "foreign_amt", "foreign"), ("i1", "inst_amt", "inst")):
+            v = z.get(a_) if krx else (z.get(q_) * pz if z.get(q_) is not None else None)
+            r[k] = _f(v, 0)
     return r
 
 
