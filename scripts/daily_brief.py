@@ -256,5 +256,5 @@ def build(sect: dict, macro: dict, strat: dict, com: list[dict], jp: dict | None
     out["lines"] = headline(out)
     import home
     from util import safe
-    out["home"] = safe(lambda: home.build(out, cards, mode), None, "홈 요약") or {}
+    out["home"] = safe(lambda: home.build(out, cards, mode, sect.get("stocks")), None, "홈 요약") or {}
     return out

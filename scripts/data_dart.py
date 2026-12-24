@@ -293,6 +293,25 @@ def next_earnings(codes: list[str], cmap: dict) -> dict:
     return out
 
 
+def last_year_results(codes: list[str], cmap: dict, days: int = 45) -> dict:
+    """1년 전 같은 시기의 분기 잠정실적 공시일 + 364일(같은 요일) → {종목: [예상일]}. 월별 판매실적 공시와 섞이지 않게 연결기준만."""
+    from datetime import datetime, timedelta
+    today, s, out = now_kst().date(), session(), {}
+    lo, hi = today - timedelta(days=364), today - timedelta(days=364 - days)
+    for c in codes:
+        if c not in cmap:
+            continue
+        try:
+            j = s.get(f"{API}/list.json", timeout=20, params={"crtfc_key": KEY(), "corp_code": cmap[c], "bgn_de": lo.strftime("%Y%m%d"),
+                                                               "end_de": hi.strftime("%Y%m%d"), "pblntf_ty": "I", "page_count": 100}).json()
+            ds = {x["rcept_dt"] for x in j.get("list", []) if "연결재무제표기준영업(잠정)실적" in x.get("report_nm", "").replace(" ", "") and "정정" not in x.get("report_nm", "")}
+            out[c] = [(datetime.strptime(d, "%Y%m%d").date() + timedelta(days=364)).isoformat() for d in sorted(ds)]
+        except Exception as e:  # noqa
+            log.warning("DART 작년 실적일 %s: %s", c, str(e)[:120])
+        time.sleep(0.12)
+    return out
+
+
 QKEYS = ("revenue", "op", "ni", "ni_parent", "eps")
 
 

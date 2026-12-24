@@ -268,7 +268,7 @@ FUND_FIELDS = ["trailingPE", "forwardPE", "priceToBook", "returnOnEquity", "retu
                "heldPercentInstitutions", "targetMeanPrice", "recommendationMean", "numberOfAnalystOpinions",
                "bookValue", "trailingEps", "forwardEps", "sector", "industry", "shortName", "currentRatio",
                "enterpriseToEbitda", "beta", "sharesOutstanding", "totalRevenue", "dividendRate",
-               "earningsTimestamp", "earningsTimestampStart", "earningsTimestampEnd"]
+               "earningsTimestamp", "earningsTimestampStart", "earningsTimestampEnd", "isEarningsDateEstimate"]
 
 
 def _info(t: str) -> dict:

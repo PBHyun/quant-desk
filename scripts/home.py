@@ -53,13 +53,14 @@ def verdict(mk: str, cards: dict) -> dict:
 def investors(hist: dict) -> dict:
     """코스피+코스닥 개인·외국인·기관 순매수(원). 네이버는 당일 값만 주므로 날마다 쌓아 5거래일 합을 만든다."""
     num = lambda v: float(str(v).replace(",", "").replace("+", "")) * 1e8
-    tot, day = {"p": 0.0, "f": 0.0, "i": 0.0}, set()
+    tot, day = {"p": 0.0, "f": 0.0, "i": 0.0, "mk": {}}, set()
     for ix in ("KOSPI", "KOSDAQ"):
         j = session().get(f"https://m.stock.naver.com/api/index/{ix}/trend", timeout=15, headers={"Referer": "https://m.stock.naver.com/"}).json()
         day.add(pd.Timestamp(j["bizdate"]).strftime("%Y-%m-%d"))
-        for k, c in (("p", "personalValue"), ("f", "foreignValue"), ("i", "institutionalValue")):
-            tot[k] += num(j[c])
-    if len(day) == 1 and any(tot.values()):
+        tot["mk"][ix] = {k: num(j[c]) for k, c in (("p", "personalValue"), ("f", "foreignValue"), ("i", "institutionalValue"))}
+        for k in "pfi":
+            tot[k] += tot["mk"][ix][k]
+    if len(day) == 1 and any(tot[k] for k in "pfi"):
         d = day.pop()
         hist[d] = tot
     elif hist:                                   # 장 시작 전: 당일 값이 0 → 저장해 둔 마지막 거래일을 그대로 씀 (날짜는 화면에 표시)
@@ -67,10 +68,14 @@ def investors(hist: dict) -> dict:
         tot = hist[d]
     else:
         raise ValueError(f"투자자별 매매 날짜 불일치 또는 빈 값: {sorted(day)}")
-    out = {"day": d, "src": "네이버 증권 · 코스피+코스닥 전체", **{f"{k}1": v for k, v in tot.items()}}
+    out = {"day": d, "src": "네이버 증권 · 코스피+코스닥 전체", **{f"{k}1": tot[k] for k in "pfi"},
+           "mk": {ix: {f"{k}1": v[k] for k in "pfi"} for ix, v in (tot.get("mk") or {}).items()}}
     last = [x for x in sorted(hist) if x <= d][-5:]
     if len(last) == 5 and len(pd.bdate_range(last[0], d)) <= 7:          # 빠진 날이 많으면 5일 합을 내지 않음
         out.update({f"{k}5": sum(hist[x][k] for x in last) for k in "pfi"})
+        for ix, v in out["mk"].items():
+            if all(ix in (hist[x].get("mk") or {}) for x in last):
+                v.update({f"{k}5": sum(hist[x]["mk"][ix][k] for x in last) for k in "pfi"})
     return out
 
 
@@ -110,8 +115,36 @@ def check(items: list, heads: list[dict]) -> list[dict]:
     return out[:3]
 
 
+def check_read(t, facts: str) -> str | None:
+    """AI 해석 한 줄 검증: 숫자는 준 자료에 있는 것만, 권유·전망 표현과 존댓말은 버림."""
+    t = str(t or "").strip().rstrip(".")
+    bad = r"(요|니다)$|추천|유망|담아|사야|팔아야|비중 ?확대|비중 ?축소|매수 ?(기회|전략|관점)|전망|예상"
+    return t if t and len(t) <= 70 and not re.search(bad, t) and _nums(t) <= _nums(facts) else None
+
+
+def facts(mk: str, m: dict, inv: dict | None) -> str:
+    """해석 한 줄에 쓸 확정 숫자 (화면에 나오는 값과 같음)."""
+    p = lambda v: f"{v * 100:+.1f}%"
+    o = [", ".join(f"{x['name']} {p(x['r1'])}" for x in (m.get("index") or [])[:3] if x.get("r1") is not None and x.get("mode") != "diff")]
+    c = m.get("contrib") or {}
+    if c.get("up") is not None:
+        o.append(f"상승 {c['up']}종목 하락 {c['down']}종목")
+    for k, n in (("sec_up", "지수를 끌어올린 업종"), ("sec_down", "지수를 끌어내린 업종")):
+        g = [x["name"] for x in c.get(k) or [] if (x["c"] > 0) == (k == "sec_up")][:3]
+        if g:
+            o.append(f"{n}(하루): {', '.join(g)}")
+    ss = [s for s in m.get("sectors") or [] if s.get("ex5") is not None]
+    lead, weak = m.get("lead") or [s for s in ss if s["ex5"] > 0][:3], m.get("weak") or [s for s in ss[::-1] if s["ex5"] < 0][:3]
+    for g, n in ((lead, "강세"), (weak, "약세")):
+        if g:
+            o.append(f"최근 5거래일 지수 대비 {n} 업종: " + ", ".join(f"{x['name']} {x['ex5'] * 100:+.1f}%p" for x in g[:3] if x.get("ex5") is not None))
+    for ix, v in ((inv or {}).get("mk") or {}).items():
+        o.append(f"{'코스피' if ix == 'KOSPI' else '코스닥'} 순매수: " + ", ".join(f"{n} {v[k + '1'] / 1e8:+,.0f}억" for k, n in (("f", "외국인"), ("i", "기관"), ("p", "개인"))))
+    return " / ".join(x for x in o if x)
+
+
 def why(info: dict) -> dict:
-    """info: {mk: {day, moves}} → {mk: [{t, src:[기사]}]}"""
+    """info: {mk: {day, moves, facts}} → {mk: {"w": [{t, src:[기사]}], "c": 해석 한 줄}}"""
     key = os.environ.get("ANTHROPIC_API_KEY")
     if not key:
         return {}
@@ -125,8 +158,11 @@ def why(info: dict) -> dict:
               "- 나라마다 가장 중요한 이유 1~3개. 한 문장에 하나, 40자 이내. 증권사 리서치 시황 문체로 명사형 종결(마침표 없음), 구어체·존댓말('~했어요', '~했습니다') 금지. 예: '연준 금리 인하 기대 확대', '외국인 차익실현 매물에 상승폭 축소'\n"
               "- 지수가 오르내렸다는 결과가 아니라 원인을 쓴다. 실제 등락과 반대 방향의 제목(다른 시간대 기사)은 쓰지 않는다. 오른 이유와 내린 이유가 함께 있으면 나눠 쓴다.\n"
               "- 문장마다 근거 제목 번호를 1~3개 적는다. 이유가 분명한 제목이 없으면 빈 목록으로 둔다. 투자 권유 표현은 쓰지 않는다.\n"
-              'JSON 만 출력: {"KR":[{"t":"문장","i":[번호]}],"US":[...],"JP":[...]}')
-    user = "\n\n".join(f"[{mk}] {KO[mk]} {info[mk]['day']} 실제 등락: {info[mk]['moves']}\n" + "\n".join(f"{i}. {h['title'][:120]}" for i, h in enumerate(hs)) for mk, hs in use.items())
+              "\n그리고 나라마다 '해석'(c) 한 줄을 쓴다. '확정 자료'만 보고 돈의 방향과 시장 폭을 한 문장 45자 이내로 읽는다. 같은 문체(명사형 종결).\n"
+              "- 자료에서 바로 읽히는 것만 쓴다. 하루 자료와 5거래일 자료를 섞어 말하지 않는다. 숫자는 꼭 필요할 때만, 자료 그대로. 전망·예상·매매 권유 금지. 뚜렷한 특징이 없으면 빈 문자열.\n"
+              "- 예: '대형주 중심 지수 방어, 중소형주는 약세', '반도체 쉬어가는 사이 자동차로 매기 이동'\n"
+              'JSON 만 출력: {"KR":{"w":[{"t":"문장","i":[번호]}],"c":"해석"},"US":{...},"JP":{...}}')
+    user = "\n\n".join(f"[{mk}] {KO[mk]} {info[mk]['day']} 실제 등락: {info[mk]['moves']}\n확정 자료: {info[mk]['facts']}\n기사 제목:\n" + "\n".join(f"{i}. {h['title'][:120]}" for i, h in enumerate(hs)) for mk, hs in use.items())
     for model in (os.environ.get("QD_RISE_MODEL") or "claude-sonnet-5-6", os.environ.get("QD_LLM_MODEL") or "claude-haiku-5-5"):
         try:
             r = session().post("https://api.anthropic.com/v1/messages", timeout=180, headers={
@@ -136,8 +172,9 @@ def why(info: dict) -> dict:
             if "error" in r:
                 raise RuntimeError(f"API 오류 {str(r['error'])[:200]}")
             ans = json.loads(re.search(r"\{.*\}", "".join(b.get("text", "") for b in r.get("content", [])), re.S).group(0))
-            out = {mk: check(ans.get(mk), use[mk]) for mk in use}
-            log.info("왜 움직였나: %s", " · ".join(f"{KO[mk]} 기사 {len(use[mk])} → {len(v)}문장(제안 {len(ans.get(mk) or [])})" for mk, v in out.items()))
+            A = {mk: ans.get(mk) if isinstance(ans.get(mk), dict) else {} for mk in use}
+            out = {mk: {"w": check(A[mk].get("w"), use[mk]), "c": check_read(A[mk].get("c"), info[mk]["facts"])} for mk in use}
+            log.info("왜 움직였나: %s", " · ".join(f"{KO[mk]} 기사 {len(use[mk])} → {len(v['w'])}문장(제안 {len(A[mk].get('w') or [])}) · 해석 {v['c'] or '없음 ← ' + str(A[mk].get('c'))[:80]}" for mk, v in out.items()))
             return out
         except Exception as e:  # noqa: BLE001
             log.warning("왜 움직였나 요약 실패(%s): %s", model, str(e)[:160])
@@ -163,7 +200,32 @@ def changes(mk: str, cur: dict, prev: dict | None) -> list[str]:
     return o[:3]
 
 
-def build(b: dict, cards: dict, mode: str | None) -> dict:
+def big_earnings(stocks: dict, days: int = 45) -> list[dict]:
+    """대형주 실적 발표일 (한국 시총 20위·미국 20위). 한국은 1년 전 같은 시기 잠정실적 공시일 + 364일 추정, 미국은 야후 일정(한국시간)."""
+    now = now_kst()
+    today, out = now.date(), []
+    top = lambda mk, n: sorted((s for k, s in stocks.items() if k.startswith(mk + ":") and s.get("mcap") and not (mk == "KR" and str(s["code"])[-1] != "0") and s["code"] not in ("GOOG", "SKHY")),
+                               key=lambda s: -s["mcap"])[:n]
+    fund = read_json(os.path.join(C.STATE_DIR, "us_fundamentals.json"), {}) or {}
+    for n, s in enumerate(top("US", 20)):
+        x = fund.get(s["code"]) or {}
+        ts = [t for t in (x.get("earningsTimestampStart"), x.get("earningsTimestamp")) if t and t > now.timestamp()]
+        if ts:
+            t = pd.Timestamp(min(ts), unit="s", tz="UTC").tz_convert("Asia/Seoul")
+            est = x.get("isEarningsDateEstimate") is not False
+            out.append({"mk": "US", "code": s["code"], "name": s["name"], "date": t.strftime("%Y-%m-%d"), "time": "" if est else t.strftime("%H:%M"), "est": est, "imp": 3 if n < 8 else 2})
+    if os.environ.get("DART_API_KEY"):
+        import data_dart
+        kr = top("KR", 20)
+        got = safe(lambda: data_dart.last_year_results([s["code"] for s in kr], data_dart.corp_map(), days), {}, "대형주 실적일") or {}
+        for n, s in enumerate(kr):
+            out += [{"mk": "KR", "code": s["code"], "name": s["name"], "date": d, "time": "", "est": True, "imp": 3 if n < 5 else 2} for d in got.get(s["code"], [])]
+    out = [e for e in out if today.isoformat() <= e["date"] <= (today + timedelta(days=days)).isoformat()]
+    log.info("대형주 실적 일정 %d건: %s", len(out), ", ".join(f"{e['name']} {e['date'][5:]}" for e in sorted(out, key=lambda e: e["date"])[:8]))
+    return sorted(out, key=lambda e: (e["date"], -e["imp"]))
+
+
+def build(b: dict, cards: dict, mode: str | None, stocks: dict | None = None) -> dict:
     live = mode == "LIVE"
     out, info = {"asof": b.get("asof"), "markets": {}}, {}
     st = read_json(STATE, {}) or {}
@@ -174,18 +236,22 @@ def build(b: dict, cards: dict, mode: str | None) -> dict:
         if not m or not m.get("day"):
             continue
         out["markets"][mk] = {"day": m["day"], "live": bool(m.get("live")), **({"v": v} if (v := verdict(mk, cards)) else {})}
-        info[mk] = {"day": m["day"], "moves": ", ".join(f"{x['name']} {x['r1'] * 100:+.1f}%" for x in (m.get("index") or [])[:3] if x.get("r1") is not None and x.get("mode") != "diff") or "자료 없음"}
+        info[mk] = {"day": m["day"], "moves": ", ".join(f"{x['name']} {x['r1'] * 100:+.1f}%" for x in (m.get("index") or [])[:3] if x.get("r1") is not None and x.get("mode") != "diff") or "자료 없음",
+                    "facts": facts(mk, m, inv if mk == "KR" else None)}
     if inv and "KR" in out["markets"]:
         out["markets"]["KR"]["inv"] = inv
+    out["earn"] = (safe(lambda: big_earnings(stocks or {}), [], "대형주 실적 일정") or []) if live else []
     days, last_why = st.get("days", {}), st.get("why", {})
     ws = safe(lambda: why(info), {}, "왜 움직였나") if live else {}
     for mk, x in out["markets"].items():
-        w = (ws or {}).get(mk)
+        a = (ws or {}).get(mk) or {}
+        w, read = a.get("w"), a.get("c")
         old = last_why.get(mk) or {}
         if w:
-            last_why[mk] = {"day": x["day"], "at": b.get("asof"), "w": w}
+            last_why[mk] = {"day": x["day"], "at": b.get("asof"), "w": w, "c": read}
         elif old.get("day") == x["day"]:           # 이번에 못 만들었으면 같은 거래일의 앞선 요약을 그대로
-            w = old["w"]
+            w, read = old["w"], read or old.get("c")
+        x["read"] = read
         x["why"], x["why_at"] = w or [], (last_why.get(mk) or {}).get("at") if w else None
         m = b.get("jp") if mk == "JP" else b["markets"][mk]
         lead = [g["name"] for g in (m.get("lead") or [])] or [s["name"] for s in (m.get("sectors") or [])[:3]]

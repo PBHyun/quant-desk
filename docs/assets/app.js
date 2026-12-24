@@ -167,8 +167,10 @@ function homeBrief(mk, m, main, inv) {
     if (t.length > 1) o.push(['대형주', `${esc(a.name)} ${sg(a.r1)}, ${esc(b.name)} ${sg(b.r1)}`]);
   }
   if (inv.length) { const b = inv.filter(x => x[1] > 0), d = inv.filter(x => x[1] < 0).reverse(); o.push(['수급', [b.length ? b.map(x => `${x[0]} ${hw(x[1])}`).join(', ') + ' 순매수' : '', d.length ? d.map(x => x[0]).join('·') + ' 순매도' : ''].filter(Boolean).join(' / ')]); }
+  const rd = X_read(mk); if (rd) o.push(['해석', `${esc(rd)} <small class="aiT">AI</small>`]);
   return o.length ? `<dl class="hb">${o.map(([k, t]) => `<div><dt>${k}</dt><dd>${t}</dd></div>`).join('')}</dl>` : '';
 }
+const X_read = mk => D.daily?.home?.markets?.[mk]?.read;
 function homeChart(mk) {
   const c = D.macro?.cards?.[HIX[mk]], all = (c?.series || []).filter(p => isNum(p[1])); if (all.length < 22) return '';
   const n = UI.hp || 63, v = all.map(p => p[1]), k = Math.max(0, all.length - n - 1), pts = all.slice(k), last = v[v.length - 1], chg = last / pts[0][1] - 1;
@@ -179,6 +181,13 @@ function homeChart(mk) {
   return `<div class="hch"><div class="hct"><span>${esc(c.name)} <b class="num ${cls(chg)}">${pct(chg)}</b></span><span>${HP.map(([d, t]) => `<button class="${d === n ? 'on' : ''}" aria-pressed="${d === n}" onclick="UI.hp=${d};viewHome()">${t}</button>`).join('')}</span></div>
     <svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="${esc(c.name)} ${pts[0][0]}부터 ${pct(chg)}" onclick="macroChart('${HIX[mk]}')"><polygon points="0,${H} ${ln} ${W},${H}" fill="${col}" opacity=".12"/>${ml ? `<polyline points="${ml}" fill="none" stroke="var(--sub)" stroke-width="1.3" stroke-dasharray="4 4" vector-effect="non-scaling-stroke"/>` : ''}<polyline points="${ln}" fill="none" stroke="${col}" stroke-width="2" vector-effect="non-scaling-stroke"/></svg>
     <div class="hcx"><span>${hd(pts[0][0])}</span><span>점선: 200일 이동평균</span><span>${hd(pts[pts.length - 1][0])}</span></div></div>`;
+}
+/* 투자자별 순매수: 코스피·코스닥 나눠서 */
+function homeInv(nv) {
+  const K = nv.mk?.KOSPI, Q = nv.mk?.KOSDAQ, cols = K && Q ? [['코스피', K], ['코스닥', Q], ['합계', nv]] : [['코스피+코스닥', nv]];
+  const cell = (o, k) => `<td class="num"><b class="${cls(o[k + '1'])}">${hw(o[k + '1'])}</b>${isNum(o[k + '5']) ? `<small class="${cls(o[k + '5'])}">${hw(o[k + '5'])}</small>` : ''}</td>`;
+  const has5 = cols.some(([, o]) => isNum(o.f5));
+  return `<section class="hc"><h3>투자자별 순매수 <small>${bday(nv.day)}</small></h3><table class="hinv"><thead><tr><th></th>${cols.map(([n]) => `<th>${n}</th>`).join('')}</tr></thead><tbody>${[['i', '기관'], ['f', '외국인'], ['p', '개인']].map(([k, n]) => `<tr><th>${n}</th>${cols.map(([, o]) => cell(o, k)).join('')}</tr>`).join('')}</tbody></table>${has5 ? '<p class="hs">작은 숫자는 5거래일 누적</p>' : ''}</section>`;
 }
 /* 업종 상대강도에서 누르면 섹터 탭의 업종 창을 종목 표부터 보여줌 */
 async function homeSec(mk, name) {
@@ -203,10 +212,10 @@ function viewHome() {
     <section class="hc"><div class="hix">${main.map(x => `<div><small>${esc(x.name)}</small><b class="num">${cv(x)}</b><span class="num ${cls(x.r1)}">${cg(x)}</span></div>`).join('') || '<div class="dim">지수 자료 없음</div>'}</div>
       ${isNum(c.up) ? `<p class="hs">${mk === 'US' ? 'S&P 500 구성종목 ' : ''}상승 ${c.up.toLocaleString()} · 하락 ${c.down.toLocaleString()}종목</p>` : ''}
       ${rest.map(x => hrow(esc(x.name), `${cv(x)} <small class="${/^[+-]?0(\.0+)?(bp|%)$/.test(cg(x)) ? '' : cls(x.r1)}">${cg(x)}</small>`)).join('')}</section>
-    <section class="hc"><h3>등락 배경</h3>${(H.why || []).length ? H.why.map(w => `<div class="hw"><p>${esc(w.t)}</p><div>${w.src.slice(0, 2).map(a => `<a href="${esc(a.link || '#')}" target="_blank" rel="noopener" title="${esc(a.title)}">${esc((a.source || '기사').replace(/^www\./, ''))}</a>`).join('')}</div></div>`).join('') + `<p class="hs">AI가 기사 제목 기준으로 요약, 원문 확인 필요${H.why_at ? ` · ${esc(H.why_at.slice(5, 16).replace('-', '/'))}` : ''}</p>`
+    <section class="hc"><h3>등락 배경</h3>${(H.why || []).length ? H.why.map(w => `<div class="hw"><p>${esc(w.t)}</p><div>${w.src.slice(0, 2).map(a => `<a href="${esc(a.link || '#')}" target="_blank" rel="noopener" title="${esc(a.title)}">${esc((a.source || '기사').replace(/^(https?:\/\/)?(www\.)?/, '').replace(/\/$/, ''))}</a>`).join('')}</div></div>`).join('') + `<p class="hs">AI가 기사 제목 기준으로 요약, 원문 확인 필요${H.why_at ? ` · ${esc(H.why_at.slice(5, 16).replace('-', '/'))}` : ''}</p>`
       : '<p class="hs">등락 배경이 확인되는 기사 없음</p>'}</section>
     ${(H.chg || []).length ? `<section class="hc"><h3>전 거래일 대비 변화</h3><ul>${H.chg.map(t => `<li>${esc(t)}</li>`).join('')}</ul></section>` : ''}
-    ${inv.length ? `<section class="hc"><h3>투자자별 순매수 <small>${bday(nv.day)} · 코스피+코스닥</small></h3>${inv.map(([n, a, b]) => hrow(`${n}${isNum(b) ? ` <small>5일 누적 ${hw(b)}</small>` : ''}`, hw(a), cls(a))).join('')}</section>` : ''}
+    ${inv.length ? homeInv(nv) : ''}
     ${lead.length || weak.length ? `<section class="hc"><h3>업종 상대강도 <small>최근 5거래일</small></h3>
       ${lead.slice(0, 2).map(g => hrow(`강세 · ${esc(g.name)}`, ex(g.ex5), 'up', go(g))).join('')}${weak.slice(0, 2).map(g => hrow(`약세 · ${esc(g.name)}`, ex(g.ex5), 'down', go(g))).join('')}
       ${mk === 'JP' ? '<p class="hs">도쿄 상장 업종 ETF 기준, 구성 종목 자료 없음</p>' : '<a class="hm2" href="#sector">업종·테마 더 보기</a>'}</section>` : ''}
@@ -216,9 +225,14 @@ function viewHome() {
   homeCal();
 }
 const calKo = t => String(t || '').replace(/\bBOJ Gov Ueda Speaks\b/, '일본은행 우에다 총재 연설').replace(/\b(?:FOMC|Fed) (?:Member|Chair) (\w+) Speaks\b/, '연준 $1 연설').replace(/\bECB President Lagarde Speaks\b/, '유럽중앙은행 라가르드 총재 연설').replace(/ Speaks$/, ' 연설');
+/* 대형주 실적 발표일 (state 로 만든 home.earn). Macro Insight 일정에 같은 회사가 이미 있으면 그쪽을 씀 */
+function earnEv(M) {
+  const has = e => (M?.calendar?.events || []).some(x => (x.symbol || x.code) === e.code && Math.abs(Date.parse(x.date) - Date.parse(e.date)) <= 5 * 864e5);
+  return (D.daily?.home?.earn || []).filter(e => !has(e)).map(e => ({date: e.date, time: e.time, country: '', title: `${e.name} 실적${e.est ? ' (예상일)' : ''}`, kind: e.mk === 'US' ? 'earn_us' : 'earn_kr', [e.mk === 'US' ? 'symbol' : 'code']: e.code, imp: e.imp, i: -1, sv: [e.mk, e.code]}));
+}
 function calNext(M) {
   const now = new Date(Date.now() + 9 * 3600e3).toISOString(), today = now.slice(0, 10), hm = now.slice(11, 16);
-  const all = (M?.calendar?.events || []).map((e, i) => ({...e, i})).filter(e => e.date > today || (e.date === today && (!e.time || e.time >= hm))).filter(e => (e.imp || 2) >= 2).sort((a, b) => (a.date + (a.time || '99')).localeCompare(b.date + (b.time || '99')));
+  const all = (M?.calendar?.events || []).map((e, i) => ({...e, i})).concat(earnEv(M)).filter(e => !e.dup).filter(e => e.date > today || (e.date === today && (!e.time || e.time >= hm))).filter(e => (e.imp || 2) >= 2).sort((a, b) => (a.date + (a.time || '99')).localeCompare(b.date + (b.time || '99')));
   // wk: 같은 지표가 5일 안에 또 나오면 휴일로 당겨진 발표의 중복으로 보고 뺌
   const same = (x, e) => x.title === e.title && x.country === e.country, wk = [];
   for (const e of all) if (!wk.some(x => same(x, e) && Date.parse(e.date) - Date.parse(x.date) < 5 * 864e5)) wk.push(e);
@@ -231,7 +245,7 @@ async function weekCal() {
   const top = ev.filter(e => e.date <= end).sort((a, b) => (b.imp || 2) - (a.imp || 2) || key(a).localeCompare(key(b))).slice(0, 3);
   const n7 = top.length; if (n7 < 3) top.push(...ev.filter(e => e.date > end).slice(0, 3 - n7));      // 한산한 주는 그다음 일정으로 채움
   top.sort((a, b) => key(a).localeCompare(key(b)));
-  box.innerHTML = `<div class="small muted">${fd(today)}~${fd(end)} · 한국시간${top.length > n7 ? ` · 7일 안 ${n7}건, 이후 일정 포함` : ''}</div>${top.map((e, n) => hrow(`<b class="wkn">${n + 1}</b>${e.country ? esc(e.country) + ' ' : ''}${esc(calKo(e.title))}`, `${e.date === today ? '오늘' : `${fd(e.date)}(${'일월화수목금토'[new Date(e.date + 'T00:00:00Z').getUTCDay()]})`} ${esc(e.time || '')}`, '', `mmEvent(${e.i})`)).join('') || `<p class="hs">${M ? '예정된 주요 일정 없음' : '일정 자료 수집 실패'}</p>`}<a class="hm2" href="javascript:void(0)" onclick="UI.mt='cal';mtApply();scrollTo(0,0)">일정 전체 보기</a>`;
+  box.innerHTML = `<div class="small muted">${fd(today)}~${fd(end)} · 한국시간${top.length > n7 ? ` · 7일 안 ${n7}건, 이후 일정 포함` : ''}</div>${top.map((e, n) => hrow(`<b class="wkn">${n + 1}</b>${e.country ? esc(e.country) + ' ' : ''}${esc(calKo(e.title))}`, `${e.date === today ? '오늘' : `${fd(e.date)}(${'일월화수목금토'[new Date(e.date + 'T00:00:00Z').getUTCDay()]})`} ${esc(e.time || '')}`, '', e.sv ? `stockView('${e.sv[0]}','${e.sv[1]}')` : `mmEvent(${e.i})`)).join('') || `<p class="hs">${M ? '예정된 주요 일정 없음' : '일정 자료 수집 실패'}</p>`}<a class="hm2" href="javascript:void(0)" onclick="UI.mt='cal';mtApply();scrollTo(0,0)">일정 전체 보기</a>`;
 }
 async function homeCal() {
   const M = await mmLoad(), box = $('#hcal'); if (!box) return;
@@ -992,7 +1006,8 @@ function renderSector() {
 function secGroup(mk, lv, name) {
   const S = D.sect, M = S.markets[mk], L = M.levels.find(l => l.key === lv), g = L?.groups.find(x => x.name === name); if (!g) return;
   SG.k = SG.k || 'r20';
-  const rows = g.codes.map(c => S.stocks[mk + ':' + c]).filter(Boolean), k = SG.k;
+  const allR = g.codes.map(c => S.stocks[mk + ':' + c]).filter(Boolean), k = SG.k, lim = mk === 'US' ? 2e9 : 1e11, limT = mk === 'US' ? '20억 달러' : '1,000억원';
+  const bigR = allR.filter(s => !isNum(s.mcap) || s.mcap >= lim), nHid = bigR.length ? allR.length - bigR.length : 0, rows = SG.all || !nHid ? allR : bigR;
   const sv = s => k === 'mcap' ? s.mcap || 0 : k === 'flow' ? (s.f20 || 0) + (s.i20 || 0) : k === 'ma' ? (s.ma_n ?? -1) + (s.ma === '정배열' ? 10 : s.pre ? 6 : 0) : s[k] ?? -9;
   rows.sort((a, b) => sv(b) - sv(a));
   const ms = Object.keys(g.monthly || {}).sort().slice(-12), mmx = Math.max(0.01, ...ms.map(m => Math.abs(g.monthly[m])));
@@ -1007,7 +1022,7 @@ function secGroup(mk, lv, name) {
       <div style="display:grid;grid-template-columns:repeat(${ms.length},1fr);gap:3px;text-align:center" class="small">${ms.map(m => `<div><span class="dim">${+m.slice(5)}월</span><br>${pc1(g.monthly[m])}<br><span class="dim" style="font-size:10px">${isNum(M.bench.monthly?.[m]) ? sgn((g.monthly[m] - M.bench.monthly[m]) * 100, 1) : ''}</span></div>`).join('')}</div>
       ${g.mflow && ms.some(m => g.mflow[m]) ? `<div style="display:grid;grid-template-columns:repeat(${ms.length},1fr);gap:3px;text-align:center;margin-top:4px;border-top:1px solid var(--line);padding-top:4px" class="small">${ms.map(m => { const x = g.mflow[m]; return `<div title="${m} 외국인 ${x ? Math.round(x[0] / 1e8).toLocaleString() : '-'}억 · 기관 ${x ? Math.round(x[1] / 1e8).toLocaleString() : '-'}억${x ? subTxt(x) : ''}">${x ? eokN(x[0] + x[1]) : '<span class="dim">-</span>'}</div>`; }).join('')}</div><div class="small dim" style="text-align:right">↑ 월별 외국인+기관 순매수 (억원, 숫자에 대면 외국인·기관 따로)</div>
       ${ms.some(m => (g.mflow[m] || []).slice(2).some(isNum)) ? [[2, '연기금'], [3, '투신'], [4, '사모']].map(([j, n]) => `<div style="display:grid;grid-template-columns:repeat(${ms.length},1fr);gap:3px;text-align:center" class="small">${ms.map(m => { const v = (g.mflow[m] || [])[j]; return `<div>${isNum(v) ? eokN(v) : '<span class="dim">-</span>'}</div>`; }).join('')}</div><div class="small dim" style="text-align:right">↑ ${n}</div>`).join('') : '<div class="small dim" style="text-align:right">연기금·투신·사모 월별은 KRX 금액 자료가 들어오는 달부터 쌓입니다</div>'}` : ''}` : ''}
-    <div class="controls" style="margin-top:10px"><span class="small muted">정렬</span> ${sorts.map(([kk, n]) => `<button class="icon-btn" style="font-size:12px;${k === kk ? 'border-color:var(--accent);color:var(--accent)' : ''}" onclick="SG.k='${kk}';secGroup('${mk}','${lv}',${esc(JSON.stringify(name))})">${n}</button>`).join(' ')}</div>
+    <div class="controls" style="margin-top:10px"><span class="small muted">정렬</span> ${sorts.map(([kk, n]) => `<button class="icon-btn" style="font-size:12px;${k === kk ? 'border-color:var(--accent);color:var(--accent)' : ''}" onclick="SG.k='${kk}';secGroup('${mk}','${lv}',${esc(JSON.stringify(name))})">${n}</button>`).join(' ')}${nHid ? ` <button class="icon-btn" style="font-size:12px;color:var(--warn)" aria-pressed="${!!SG.all}" onclick="SG.all=!SG.all;secGroup('${mk}','${lv}',${esc(JSON.stringify(name))})">${SG.all ? `시총 ${limT} 미만 숨기기` : `시총 ${limT} 미만 ${nHid}종목 보기`}</button>` : ''}</div>
     <div class="tablewrap"><table><thead><tr><th class="l">종목</th><th>현재가</th><th>5일</th><th class="hm">10일</th><th>20일</th><th>60일</th><th class="hm">120일</th><th>이평</th><th>52주<br><span class="dim small">고점 대비</span></th><th>거래대금<br><span class="dim small">5일/20일</span></th><th class="hm">영업이익률</th><th class="hm">매출성장</th><th class="hm">PER · PBR</th><th class="hm">ROE</th>${mk === 'KR' ? '<th class="hm">외+기 20일<br><span class="dim small">억원</span></th>' : ''}</tr></thead><tbody>
     ${rows.map(s => `<tr onclick="SV.from={mk:'${mk}',lv:'${lv}',g:${esc(JSON.stringify(name))}};stockView('${mk}','${s.code}')"><td class="l name"><b>${esc(s.name)}</b>${s.ind_fix ? ` <span class="tag" title="네이버 분류: ${esc(s.ind_fix)}">보정</span>` : ''}<small>${s.mcap ? capTxt({mcap: s.mcap, market: mk}) + ' · ' : ''}${s.code}${lv !== 'ind' && s.ind ? '<span class="hm"> · ' + esc(s.ind) + '</span>' : ''}</small></td>
       <td class="num">${price(s.price, mk)}<br><span class="small">${pc1(s.chg1d)}</span></td><td class="num" style="${heat(s.r5, 0.1)}">${pc1(s.r5)}</td><td class="num hm" style="${heat(s.r10, 0.12)}">${pc1(s.r10)}</td><td class="num" style="${heat(s.r20, 0.15)}">${pc1(s.r20)}</td><td class="num" style="${heat(s.r60, 0.3)}">${pc1(s.r60)}</td><td class="num hm" style="${heat(s.r120, 0.45)}">${pc1(s.r120)}</td>
@@ -1729,10 +1744,15 @@ load();
    같은 도메인(pbhyun.github.io)의 Macro Insight 수집 결과(market.json)를 그대로 읽어 표시 → 수집은 한 번만 */
 const MM_URLS = ['https://pbhyun.github.io/Macro-insight/data/market.json', '../Macro-insight/data/market.json'];
 const MM_SITE = 'https://pbhyun.github.io/Macro-insight/';
+// 휴일로 발표가 당겨지면 원래 날짜 일정이 원천에 그대로 남음 → 같은 지표가 5일 안에 앞서 있으면 뒤의 것을 숨김
+function mmDup(M) {
+  const E = M?.calendar?.events || [];
+  for (const e of E) e.dup = (e.kind || 'macro') === 'macro' && E.some(x => x !== e && !x.dup && x.title === e.title && x.country === e.country && x.date < e.date && Date.parse(e.date) - Date.parse(x.date) < 5 * 864e5);
+}
 async function mmLoad() {
   if (D.mm !== undefined) return D.mm;
   for (const u of MM_URLS) {
-    try { const r = await fetch(u + '?t=' + Date.now()); if (r.ok) { D.mm = await r.json(); return D.mm; } } catch (e) {}
+    try { const r = await fetch(u + '?t=' + Date.now()); if (r.ok) { D.mm = await r.json(); mmDup(D.mm); return D.mm; } } catch (e) {}
   }
   D.mm = null; return null;
 }
@@ -1797,15 +1817,16 @@ async function renderMM() {
   for (const r of mine) { const key = r.market + '|' + r.code; if (seen.has(key)) continue; seen.add(key);
     if (!ev.some(e => (e.symbol === r.code || e.code === r.code) && e.date === r.earnings) && r.earnings >= (C.start || '') && r.earnings <= (C.end || '9'))
       ev.push({date: r.earnings, time: '', country: r.market === 'US' ? '미국' : '한국', title: `${r.name} 실적 (Quant Desk 신호 종목)`, kind: r.market === 'US' ? 'earn_us' : 'earn_kr', symbol: r.market === 'US' ? r.code : undefined, code: r.market === 'KR' ? r.code : undefined, imp: 2, i: -1}); }
+  for (const e of earnEv(M)) if (e.date <= (C.end || '') && !ev.some(x => (x.symbol || x.code) === e.code && x.date === e.date)) ev.push(e);
   ev.sort((a, b) => (a.date + (a.time || '99')).localeCompare(b.date + (b.time || '99')));
   const today = new Date(Date.now() + 9 * 3600e3).toISOString().slice(0, 10);
-  const up = ev.filter(e => e.date >= today);
+  const up = ev.filter(e => e.date >= today && !e.dup);
   const byD = {}; up.forEach(e => (byD[e.date] ||= []).push(e));
   const KC = {macro: ['지표', '#5b7cfa'], earn_kr: ['국내 실적', '#18a37a'], earn_us: ['해외 실적', '#f0b429']};
   h += sec('cal', '향후 일정', `한국시간 · ${fd(C.start)}~${fd(C.end)} · <b style="color:var(--warn)">⚑</b> = Quant Desk 매수·관심 신호 종목 · <a href="${MM_SITE}#calendar" target="_blank">주간 캘린더 →</a>`, `<div class="card" style="max-height:520px;overflow:auto">${Object.entries(byD).map(([d, es]) => `<div style="display:grid;grid-template-columns:78px 1fr;border-top:1px solid var(--line);padding:6px 0">
       <div><b>${fd(d)}</b><div class="small dim">${'일월화수목금토'[new Date(d + 'T00:00:00Z').getUTCDay()]}요일${d === today ? ' · 오늘' : ''}</div></div><div>${es.map(e => { const mk = e.kind === 'earn_us' ? 'US' : 'KR'; const q = sig[mk + '|' + (e.symbol || e.code)];
         const fc = e.kind === 'earn_us' ? e.fc : e.kind === 'macro' ? ((e.rows || []).find(r => r[2]) || [])[2] : '';
-        return `<div class="click small" style="padding:2px 0;cursor:pointer" ${e.i >= 0 ? `onclick="mmEvent(${e.i})"` : ''}><span class="num dim">${esc(e.time || '--:--')}</span> <span class="tag" style="color:${KC[e.kind || 'macro'][1]};border-color:${KC[e.kind || 'macro'][1]}">${KC[e.kind || 'macro'][0]}</span>
+        return `<div class="click small" style="padding:2px 0;cursor:pointer" ${e.i >= 0 ? `onclick="mmEvent(${e.i})"` : e.sv ? `onclick="stockView('${e.sv[0]}','${e.sv[1]}')"` : ''}><span class="num dim">${esc(e.time || '--:--')}</span> <span class="tag" style="color:${KC[e.kind || 'macro'][1]};border-color:${KC[e.kind || 'macro'][1]}">${KC[e.kind || 'macro'][0]}</span>
           <span style="${(e.imp || 2) >= 3 ? 'font-weight:700' : ''}">${esc(calKo(e.title))}</span>${fc ? ` <span class="dim">예상 ${esc(fc)}</span>` : ''}${q ? ` <b style="color:var(--warn)">⚑ ${esc(q.join('·'))}</b>` : ''}</div>`; }).join('')}</div></div>`).join('') || '<div class="muted">예정 일정 없음</div>'}</div>`);
   box.innerHTML = h; mtApply();
 }
