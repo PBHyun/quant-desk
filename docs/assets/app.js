@@ -166,7 +166,7 @@ function viewHome() {
     <section class="hc"><div class="hix">${main.map(x => `<div><small>${esc(x.name)}</small><b class="num">${cv(x)}</b><span class="num ${cls(x.r1)}">${cg(x)}</span></div>`).join('') || '<div class="dim">지수 자료 없음</div>'}</div>
       ${isNum(c.up) ? `<p class="hs">${mk === 'US' ? 'S&P 500에서 ' : ''}오른 종목 ${c.up.toLocaleString()}개, 내린 종목 ${c.down.toLocaleString()}개</p>` : ''}
       ${rest.map(x => hrow(esc(x.name), `${cv(x)} <small class="${/^[+-]?0(\.0+)?(bp|%)$/.test(cg(x)) ? '' : cls(x.r1)}">${cg(x)}</small>`)).join('')}</section>
-    <section class="hc"><h3>왜 움직였나</h3>${(H.why || []).length ? H.why.map(w => `<div class="hw"><p>${esc(w.t)}</p><div>${w.src.slice(0, 2).map(a => `<a href="${esc(a.link || '#')}" target="_blank" rel="noopener" title="${esc(a.title)}">${esc(a.source || '기사')}</a>`).join('')}</div></div>`).join('') + `<p class="hs">AI가 기사 제목만 보고 정리했어요${H.why_at ? ` · ${esc(H.why_at.slice(5, 16).replace('-', '/'))}` : ''}</p>`
+    <section class="hc"><h3>왜 움직였나</h3>${(H.why || []).length ? H.why.map(w => `<div class="hw"><p>${esc(w.t)}</p><div>${w.src.slice(0, 2).map(a => `<a href="${esc(a.link || '#')}" target="_blank" rel="noopener" title="${esc(a.title)}">${esc((a.source || '기사').replace(/^www\./, ''))}</a>`).join('')}</div></div>`).join('') + `<p class="hs">AI가 기사 제목만 보고 정리했어요${H.why_at ? ` · ${esc(H.why_at.slice(5, 16).replace('-', '/'))}` : ''}</p>`
       : '<p class="hs">이유가 분명한 기사를 아직 찾지 못했어요.</p>'}</section>
     ${(H.chg || []).length ? `<section class="hc"><h3>전 거래일과 달라진 점</h3><ul>${H.chg.map(t => `<li>${esc(t)}</li>`).join('')}</ul></section>` : ''}
     ${inv.length ? `<section class="hc"><h3>누가 샀나 <small>${bday(nv.day)} 하루</small></h3>${inv.map(([n, a, b]) => hrow(`${n} ${vb(a)}${isNum(b) ? ` <small>5일 ${hw(b)}</small>` : ''}`, hw(a), cls(a))).join('')}</section>` : ''}
@@ -182,7 +182,7 @@ const calKo = t => String(t || '').replace(/\bBOJ Gov Ueda Speaks\b/, '일본은
 async function homeCal() {
   const M = await mmLoad(), box = $('#hcal'); if (!box) return;
   const now = new Date(Date.now() + 9 * 3600e3).toISOString(), today = now.slice(0, 10), hm = now.slice(11, 16);
-  const ev = (M?.calendar?.events || []).filter(e => e.date > today || (e.date === today && (!e.time || e.time >= hm))).filter(e => (e.imp || 2) >= 2).sort((a, b) => (a.date + (a.time || '99')).localeCompare(b.date + (b.time || '99'))).slice(0, 3);
+  const ev = (M?.calendar?.events || []).filter(e => e.date > today || (e.date === today && (!e.time || e.time >= hm))).filter(e => (e.imp || 2) >= 2).sort((a, b) => (a.date + (a.time || '99')).localeCompare(b.date + (b.time || '99'))).filter((e, i, A) => A.findIndex(x => x.title === e.title && x.country === e.country) === i).slice(0, 3);
   box.innerHTML = `<h3>다가오는 일정</h3>${ev.map(e => hrow(`${e.country ? esc(e.country) + ' ' : ''}${esc(calKo(e.title))}`, `${e.date === today ? '오늘' : fd(e.date)} ${esc(e.time || '')}`)).join('') || `<p class="hs">${M ? '예정된 주요 일정이 없어요.' : '일정을 불러오지 못했어요.'}</p>`}<a class="hm2" href="#cal">일정 전체 보기</a>`;
 }
 /* 전체 종목 검색 (한국 전 종목 + 미국 유니버스) */
