@@ -133,6 +133,8 @@ def _etf_one(t: str, start: str, snap: dict) -> dict | None:
             return {"ticker": t, "pending": True, "aum": aum}
         flow = pd.Series(fl).sort_index()
         aum_now, src, days = aum, "스냅숏", len(ks)
+    if not float(flow.abs().sum()):
+        return {"ticker": t, "stale": True, "aum": aum}
     last = flow.index[-1]
     span = (last - flow.index[0]).days + 1
     win = lambda n: float(flow[flow.index > last - timedelta(days=n)].sum()) if span >= n * 0.9 else None      # 기록이 기간보다 짧으면 비움

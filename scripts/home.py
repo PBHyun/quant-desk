@@ -3,8 +3,7 @@
 원칙: 한 화면에 결론은 하나.
 - 결론: 규칙으로만 정함(AI 아님). 200일 평균과의 거리(큰 흐름) × 최근 20거래일 등락(지금 방향)
 - 왜: 그 장의 기사 제목만 Claude 에 주고 요약. 근거 제목 번호가 없거나 제목에 없는 숫자를 쓰면 버림
-- 투자자별: 네이버 금융 '투자자별 매매동향'(시장 전체 집계, 억원). 개인 포함"""
-import io
+- 투자자별: 네이버 증권 지수별 투자자 순매수(시장 전체, 개인 포함)"""
 import json
 import os
 import re
@@ -18,7 +17,7 @@ from util import log, now_kst, read_json, safe, session, write_json
 
 STATE = os.path.join(C.STATE_DIR, "home.json")
 KO = {"KR": "한국", "US": "미국", "JP": "일본"}
-IX = {"KR": ("KOSPI", "코스피"), "US": ("SPX", "S&P 500"), "JP": ("N225", "닛케이225")}
+IX = {"KR": ("KOSPI", "코스피"), "US": ("SPX", "S&P 500"), "JP": ("N225", "니케이225")}
 QS = {"KR": ["코스피 마감", "코스피 장중", "코스피 상승 이유 OR 하락 이유", "코스피 외국인 기관 증시"],
       "US": ["뉴욕증시 마감", "뉴욕증시 나스닥 S&P500", "미국 증시 상승 OR 하락"], "JP": ["닛케이 마감", "일본 증시 닛케이", "도쿄증시"]}
 
@@ -53,31 +52,24 @@ def verdict(mk: str, cards: dict) -> dict:
             "day": s[-1][0], "hi": round(v[-1] / max(v[-250:]) - 1, 4)}
 
 
-def _naver_inv(sosok: str) -> pd.DataFrame:
-    r = session().get("https://finance.naver.com/sise/investorDealTrendDay.naver", timeout=20,
-                      params={"bizdate": now_kst().strftime("%Y%m%d"), "sosok": sosok, "page": 1},
-                      headers={"Referer": "https://finance.naver.com/sise/sise_trans_style.naver"})
-    r.encoding = "euc-kr"
-    t = pd.read_html(io.StringIO(r.text))[0]
-    t.columns = ["|".join(dict.fromkeys(str(x) for x in (c if isinstance(c, tuple) else (c,)))) for c in t.columns]
-    pick = {"day": "날짜", "p": "개인", "f": "외국인", "i": "기관계"}
-    col = {k: next(c for c in t.columns if c.split("|")[-1] == n or c == n) for k, n in pick.items()}
-    d = t[list(col.values())].dropna()
-    d.columns = list(col)
-    d["day"] = pd.to_datetime(d["day"].astype(str), format="%y.%m.%d", errors="coerce")
-    for k in ("p", "f", "i"):
-        d[k] = pd.to_numeric(d[k].astype(str).str.replace(",", ""), errors="coerce")
-    return d.dropna().set_index("day").sort_index()
-
-
-def investors() -> dict:
-    """코스피+코스닥 개인·외국인·기관 순매수(원). 하루와 5거래일."""
-    ks, kq = _naver_inv("01"), _naver_inv("02")
-    x = ks.add(kq, fill_value=None).dropna().tail(5)
-    if len(x) < 5:
-        raise ValueError(f"투자자별 매매 {len(x)}일치뿐")
-    return {"day": x.index[-1].strftime("%Y-%m-%d"), "src": "네이버 금융(코스피+코스닥 전체)",
-            **{f"{k}1": float(x[k].iloc[-1]) * 1e8 for k in "pfi"}, **{f"{k}5": float(x[k].sum()) * 1e8 for k in "pfi"}}
+def investors(hist: dict) -> dict:
+    """코스피+코스닥 개인·외국인·기관 순매수(원). 네이버는 당일 값만 주므로 날마다 쌓아 5거래일 합을 만든다."""
+    num = lambda v: float(str(v).replace(",", "").replace("+", "")) * 1e8
+    tot, day = {"p": 0.0, "f": 0.0, "i": 0.0}, set()
+    for ix in ("KOSPI", "KOSDAQ"):
+        j = session().get(f"https://m.stock.naver.com/api/index/{ix}/trend", timeout=15, headers={"Referer": "https://m.stock.naver.com/"}).json()
+        day.add(pd.Timestamp(j["bizdate"]).strftime("%Y-%m-%d"))
+        for k, c in (("p", "personalValue"), ("f", "foreignValue"), ("i", "institutionalValue")):
+            tot[k] += num(j[c])
+    if len(day) != 1 or not any(tot.values()):
+        raise ValueError(f"투자자별 매매 날짜 불일치 또는 빈 값: {sorted(day)}")
+    d = day.pop()
+    hist[d] = tot
+    out = {"day": d, "src": "네이버 증권 · 코스피+코스닥 전체", **{f"{k}1": v for k, v in tot.items()}}
+    last = [x for x in sorted(hist) if x <= d][-5:]
+    if len(last) == 5 and len(pd.bdate_range(last[0], d)) <= 7:          # 빠진 날이 많으면 5일 합을 내지 않음
+        out.update({f"{k}5": sum(hist[x][k] for x in last) for k in "pfi"})
+    return out
 
 
 def _heads(mk: str, day: str) -> list[dict]:
@@ -156,13 +148,13 @@ def changes(mk: str, cur: dict, prev: dict | None) -> list[str]:
         return []
     o = []
     if prev.get("phase") and cur.get("phase") and prev["phase"] != cur["phase"]:
-        o.append(f"흐름이 '{prev['phase']}'에서 '{cur['phase']}'으로 바뀌었어요")
+        o.append(f"흐름이 '{prev['phase']}'에서 '{cur['phase']}' 쪽으로 바뀌었어요")
     for k, n in (("f1", "외국인"), ("i1", "기관")):
         a, b = prev.get(k), cur.get(k)
         if a and b and a * b < 0 and cur.get("inv_day") != prev.get("inv_day"):
             o.append(f"{n}이 {'다시 샀어요' if b > 0 else '팔기 시작했어요'} (전날은 {'순매도' if b > 0 else '순매수'})")
     if prev.get("lead") and cur.get("lead") and prev["lead"][0] != cur["lead"][0]:
-        o.append(f"가장 강한 업종이 {prev['lead'][0]}에서 {cur['lead'][0]}(으)로 바뀌었어요")
+        o.append(f"가장 강한 업종이 {prev['lead'][0]}에서 {cur['lead'][0]} 쪽으로 바뀌었어요")
     new = [t for t in cur.get("rising") or [] if t not in (prev.get("rising") or [])]
     if new:
         o.append(f"새로 뜬 테마: {', '.join(new[:2])}")
@@ -172,7 +164,9 @@ def changes(mk: str, cur: dict, prev: dict | None) -> list[str]:
 def build(b: dict, cards: dict, mode: str | None) -> dict:
     live = mode == "LIVE"
     out, info = {"asof": b.get("asof"), "markets": {}}, {}
-    inv = safe(investors, None, "투자자별 매매동향") if live else None
+    st = read_json(STATE, {}) or {}
+    hist = st.get("inv", {})
+    inv = safe(lambda: investors(hist), None, "투자자별 매매동향") if live else None
     for mk in ("KR", "US", "JP"):
         m = b.get("jp") if mk == "JP" else (b.get("markets") or {}).get(mk)
         if not m or not m.get("day"):
@@ -181,7 +175,6 @@ def build(b: dict, cards: dict, mode: str | None) -> dict:
         info[mk] = {"day": m["day"], "moves": ", ".join(f"{x['name']} {x['r1'] * 100:+.1f}%" for x in (m.get("index") or [])[:3] if x.get("r1") is not None and x.get("mode") != "diff") or "자료 없음"}
     if inv and "KR" in out["markets"]:
         out["markets"]["KR"]["inv"] = inv
-    st = read_json(STATE, {}) or {}
     days, last_why = st.get("days", {}), st.get("why", {})
     ws = safe(lambda: why(info), {}, "왜 움직였나") if live else {}
     for mk, x in out["markets"].items():
@@ -204,5 +197,5 @@ def build(b: dict, cards: dict, mode: str | None) -> dict:
         d[x["day"]] = cur
         days[mk] = dict(sorted(d.items())[-30:])
     if live:
-        write_json(STATE, {"days": days, "why": last_why})
+        write_json(STATE, {"days": days, "why": last_why, "inv": dict(sorted(hist.items())[-30:])})
     return out
