@@ -1102,7 +1102,7 @@ def build():
             import synthetic as S
             jp = S.jp()
         mc = {**d["macro"], "regime": {"KR": kr_reg, "US": us_reg}, "breadth": breadth, "pendulum": pend, "liquidity": liq}
-        dbf = safe(lambda: daily_brief.build(sect, mc, out, com_rows, jp, WARN.msgs, now_kst().strftime("%Y-%m-%d %H:%M")), None, "오늘의 브리프")
+        dbf = safe(lambda: daily_brief.build(sect, mc, out, com_rows, jp, WARN.msgs, now_kst().strftime("%Y-%m-%d %H:%M"), d["mode"]), None, "오늘의 브리프")
         if dbf:
             write_json(os.path.join(C.DATA_DIR, "daily.json"), dbf)
             # 아침 알림(예약 작업)이 읽는 state/brief.json 에 나라별 한 줄 요약을 함께 넣음

@@ -108,9 +108,9 @@ def _etf_one(t: str, start: str, snap: dict) -> dict | None:
         snap.setdefault(t, {})[today] = [float(shares) if shares else None, float(aum) if aum else None, float(close.iloc[-1])]
     idx = close.index
     mine = {pd.Timestamp(k): _snap_val(v) for k, v in (snap.get(t) or {}).items()}
-    if sh is not None and len(sh) >= 2:
-        extra = pd.Series({k: v[0] for k, v in mine.items() if v[0] and k > sh.index.max()}, dtype=float)
-        sh = pd.concat([sh, extra]).sort_index()
+    # (12/24) 야후의 ETF 주식수·순자산은 며칠째 같은 값인 경우가 많고, 이력(get_shares_full)과 스냅숏은 서로 다른 출처라
+    # 이어 붙이면 이음매에서 가짜 유출입(-600억$대)이 생겼음 → 섞지 않고, 실제로 갱신되는 값만 사용
+    if sh is not None and len(sh) >= 2 and sh.nunique() >= 2 and (idx[-1] - sh.index.max()).days <= 10:
         shd = sh.reindex(idx.union(sh.index)).sort_index().ffill().reindex(idx)
         flow = (shd.diff() * close).fillna(0.0)
         aum_now, src = (float(shd.iloc[-1] * close.iloc[-1]) if shd.notna().iloc[-1] else aum), "Yahoo 주식수"
@@ -119,6 +119,8 @@ def _etf_one(t: str, start: str, snap: dict) -> dict | None:
         ks = sorted(mine)
         if len(ks) < 2:
             return {"ticker": t, "pending": True, "aum": aum}
+        if len(ks) >= 4 and max(len({mine[k][0] for k in ks if mine[k][0]}), len({mine[k][1] for k in ks if mine[k][1]})) < 2:
+            return {"ticker": t, "stale": True, "aum": aum}          # 원천이 갱신되지 않음 → 흐름 0 이 아니라 '알 수 없음'
         fl = {}
         for k0, k1 in zip(ks, ks[1:]):
             s0, a0, p0 = mine[k0]
@@ -131,8 +133,11 @@ def _etf_one(t: str, start: str, snap: dict) -> dict | None:
             return {"ticker": t, "pending": True, "aum": aum}
         flow = pd.Series(fl).sort_index()
         aum_now, src, days = aum, "스냅숏", len(ks)
+    if not float(flow.abs().sum()):
+        return {"ticker": t, "stale": True, "aum": aum}
     last = flow.index[-1]
-    win = lambda n: float(flow[flow.index > last - timedelta(days=n)].sum())
+    span = (last - flow.index[0]).days + 1
+    win = lambda n: float(flow[flow.index > last - timedelta(days=n)].sum()) if span >= n * 0.9 else None      # 기록이 기간보다 짧으면 비움
     weekly = flow.resample("W-FRI").sum().iloc[-26:]
     return {"ticker": t, "aum": aum_now, "f1w": win(7), "f4w": win(28), "f13w": win(91), "src": src,
             "asof": last.strftime("%Y-%m-%d"), "days": days,
@@ -150,11 +155,13 @@ def etf_flows() -> dict:
     snap = {t: {d: v for d, v in s.items() if d >= cut} for t, s in snap.items()}
     write_json(STATE_ETF, snap)
     buckets = []
+    tot = lambda gs, k: sum(g[k] for g in gs) if all(g[k] is not None for g in gs) else None
     for key, name, ts, kind in ETF_BUCKETS:
-        got = [res[t] for t in ts if res.get(t) and not res[t].get("pending")]
+        got = [res[t] for t in ts if res.get(t) and not res[t].get("pending") and not res[t].get("stale")]
         if not got:
             pend = any(res.get(t) and res[t].get("pending") for t in ts)
-            buckets.append({"key": key, "name": name, "kind": kind, "tickers": ts, "ok": False, "pending": pend})
+            buckets.append({"key": key, "name": name, "kind": kind, "tickers": ts, "ok": False, "pending": pend,
+                            "stale": any(res.get(t) and res[t].get("stale") for t in ts)})
             continue
         aum = sum(g["aum"] or 0 for g in got)
         wk = {}
@@ -162,14 +169,15 @@ def etf_flows() -> dict:
             for d, v in g["weekly"]:
                 wk[d] = wk.get(d, 0) + v
         buckets.append({"key": key, "name": name, "kind": kind, "tickers": ts, "ok": True, "aum": aum,
-                        "f1w": sum(g["f1w"] for g in got), "f4w": sum(g["f4w"] for g in got), "f13w": sum(g["f13w"] for g in got),
-                        "pct4w": (sum(g["f4w"] for g in got) / aum) if aum else None,
+                        "f1w": tot(got, "f1w"), "f4w": tot(got, "f4w"), "f13w": tot(got, "f13w"), "part": len(got) < len(ts),
+                        "pct4w": (tot(got, "f4w") / aum) if aum and tot(got, "f4w") is not None else None,
                         "weekly": sorted(wk.items())[-26:], "src": "/".join(sorted({g["src"] for g in got}))})
-    ok = [v for v in res.values() if v and not v.get("pending")]
+    ok = [v for v in res.values() if v and not v.get("pending") and not v.get("stale")]
+    n_stale = sum(1 for v in res.values() if v and v.get("stale"))
     n_pend = sum(1 for v in res.values() if v and v.get("pending"))
-    log.info("ETF 자금흐름: %d/%d 종목 (스냅숏 쌓는 중 %d)", len(ok), len(tickers), n_pend)
+    log.info("ETF 자금흐름: %d/%d 종목 (스냅숏 쌓는 중 %d, 원천 미갱신 %d)", len(ok), len(tickers), n_pend, n_stale)
     return {"asof": max((v["asof"] for v in ok), default=None), "buckets": buckets,
-            "tickers": ok, "n_ok": len(ok), "n_pending": n_pend, "n": len(tickers)}
+            "tickers": ok, "n_ok": len(ok), "n_pending": n_pend, "n_stale": n_stale, "n": len(tickers)}
 
 
 # ============================== 2) ICI 주간 ==============================
@@ -557,9 +565,9 @@ def kofia() -> dict:
 def signals(etf: dict, ic: dict, cf: dict, kr: dict | None = None) -> list[dict]:
     """자금흐름을 한 줄 판단으로. tone: on(위험선호) / off(위험회피·대기) / rot(대체자산 이탈) / warn(포지션 과밀)."""
     out = []
-    B = {b["key"]: b for b in (etf or {}).get("buckets", []) if b.get("ok")}
+    B = {b["key"]: b for b in (etf or {}).get("buckets", []) if b.get("ok") and b.get("f4w") is not None and not b.get("part")}      # 4주치가 온전한 것만 판정에 사용
     g = lambda *ks: sum(B[k]["f4w"] for k in ks if k in B) if any(k in B for k in ks) else None
-    eq, cash = g("us_eq", "dm_eq", "em_eq", "kr_eq"), g("cash")
+    eq, cash = (g("us_eq", "dm_eq", "em_eq", "kr_eq") if "us_eq" in B else None), g("cash")
     safe_, alt = g("ig", "ust_long"), g("gold", "cmdty", "infra", "btc")
     mm = (ic or {}).get("mmf") or {}
     chg = [x for x in (mm.get("chg") or []) if x is not None]

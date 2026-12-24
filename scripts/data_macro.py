@@ -192,7 +192,7 @@ def describe(key: str, s: pd.Series, name: str, group: str, unit: str, source: s
     chg1d = (last - prev) if is_rate else (last / prev - 1 if prev else None)
     # 1년 내 상위 5% 변동 여부 ("눈에 띄는 변동")
     hist_chg = (s.diff() if is_rate else s.pct_change()).tail(260).abs().dropna()
-    notable = bool(len(hist_chg) > 50 and chg1d is not None and abs(chg1d) >= hist_chg.quantile(0.95))
+    notable = bool(len(hist_chg) > 50 and chg1d is not None and abs(chg1d) > 1e-9 and abs(chg1d) >= hist_chg.quantile(0.95))
     tail = s[s.index >= d - timedelta(days=400)]
     return {
         "key": key, "name": name, "group": group, "unit": unit, "source": source,
@@ -236,6 +236,8 @@ def collect() -> tuple[dict, dict]:
             continue
         s = safe(lambda sid=sid: _fred(sid, start), None, f"FRED {sid}")
         if s is not None and len(s):
+            if k == "RESERVES":          # WRESBAL 은 백만 달러 단위 → 조 달러 (12/24: 10억 달러로 잘못 봐 2,996조 달러로 표시·점수 계산되던 오류)
+                s = s / 1e6 if float(s.dropna().iloc[-1]) > 1e5 else s / 1e3
             raw[k] = s
             cards[k] = describe(k, s, name, group, unit, "FRED")
             fred_fail = 0

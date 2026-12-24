@@ -145,7 +145,12 @@ def _flow(xs: list[dict]) -> dict:
     for x in fx:
         b = by.setdefault(x.get("big") or "기타", [0.0, 0.0])
         b[0] += x["f5"]; b[1] += x.get("i5") or 0
-    secs = sorted(({"name": k, "f5": v[0], "i5": v[1], "s": v[0] + v[1]} for k, v in by.items()), key=lambda r: -r["s"])
+    top = {}
+    for x in fx:
+        k, s_ = x.get("big") or "기타", x["f5"] + (x.get("i5") or 0)
+        if k not in top or s_ > top[k][1]:
+            top[k] = (x["name"], s_)
+    secs = sorted(({"name": k, "f5": v[0], "i5": v[1], "s": v[0] + v[1], "top": top[k][0]} for k, v in by.items()), key=lambda r: -r["s"])
     stk = sorted(({"code": x["code"], "name": x["name"], "s": x["f5"] + (x.get("i5") or 0), "f5": x["f5"], "i5": x.get("i5")} for x in fx), key=lambda r: -r["s"])
     day = _mode_day([x.get("fday") for x in fx])
     d1 = [x for x in fx if day and x.get("fday") == day and _n(x.get("f1")) is not None]
@@ -197,7 +202,7 @@ def headline(b: dict) -> list[str]:
         ix = " ".join(f"{x['name']} {pc(x['r1'])}" for x in m["index"][:2])
         s = f"{ko}({(m['day'] or '-')[5:]} {'장중' if m.get('live') else '종가'}): {ix} · 5일 주도 {nm(m['lead'])} / 약세 {nm(m['weak'])}"
         si = (m.get("flow") or {}).get("sec_in")
-        out.append(s + (f" · 외국인+기관 5일 순매수 1위 {si[0]['name']}" if si else ""))
+        out.append(s + (f" · 외국인+기관 5일 순매수 1위 {si[0]['name']}({si[0].get('top') or '-'} 등)" if si else ""))
     j = b.get("jp") or {}
     if j.get("index"):
         ss = [s for s in j.get("sectors") or [] if _n(s.get("ex5")) is not None]
@@ -209,7 +214,7 @@ def headline(b: dict) -> list[str]:
     return out
 
 
-def build(sect: dict, macro: dict, strat: dict, com: list[dict], jp: dict | None, warns: list[str], asof: str) -> dict:
+def build(sect: dict, macro: dict, strat: dict, com: list[dict], jp: dict | None, warns: list[str], asof: str, mode: str | None = None) -> dict:
     cards = macro.get("cards") or {}
     out = {"asof": asof, "markets": {}}
     for mk, keys in (("KR", ("KOSPI", "KOSDAQ", "USDKRW", "KTB3Y")), ("US", ("SPX", "NDX", "SOX", "UST10Y", "VIX"))):
@@ -249,4 +254,7 @@ def build(sect: dict, macro: dict, strat: dict, com: list[dict], jp: dict | None
         if old:
             out["fails"].append(f"{ko} 지수 {', '.join(old)}: 최신 자료가 아니어서 하루 등락을 비움")
     out["lines"] = headline(out)
+    import home
+    from util import safe
+    out["home"] = safe(lambda: home.build(out, cards, mode), None, "홈 요약") or {}
     return out

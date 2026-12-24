@@ -15,18 +15,17 @@
     <span id="mode" class="badge">…</span>
     <span id="updated" class="muted small"></span>
     <div class="spacer"></div>
-    <span id="regimePills"></span>
+    <button class="icon-btn" onclick="searchBox()">종목 검색</button>
     <button class="icon-btn" id="themeBtn" title="테마 전환">◐</button>
   </div>
-  <nav id="nav">
-    <a href="#brief">오늘의 브리프</a>
-    <a href="#macro">시황</a>
-    <a href="#sector">섹터</a>
-    <a href="#screen">종목 스크리너</a>
-    <a href="#inst13">13F 거장·기관</a>
-    <a href="#paper">AI 위원회·모의매매</a>
-  </nav>
 </header>
+<nav id="nav">
+  <a href="#brief"><svg viewBox="0 0 24 24"><path d="M4 11l8-7 8 7v9h-5v-6H9v6H4z"/></svg>홈</a>
+  <a href="#macro"><svg viewBox="0 0 24 24"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg>시장</a>
+  <a href="#screen"><svg viewBox="0 0 24 24"><path d="M10.5 4a6.5 6.5 0 100 13 6.5 6.5 0 000-13zM15.5 15.5L21 21"/></svg>종목</a>
+  <a href="#paper"><svg viewBox="0 0 24 24"><path d="M9 3h6M10 3v6l-6 10a1.500 1.500 0 001.300 2h13.400a1.500 1.500 0 001.300-2l-6-10V3M7.500 15h9"/></svg>연구실</a>
+</nav>
+<div id="subnav"></div>
 <main id="app"><div class="empty">데이터 불러오는 중…</div></main>
 <div class="modal" id="modal"><div class="mbox"><button class="close" onclick="closeModal()">×</button><div id="mbody"></div></div></div>
 <div class="foot">모든 점수와 가격은 규칙 기반 계산값이며 투자 권유가 아닙니다. 실제 주문 전 증권사 시세·호가를 확인하세요.<br><a href="#method">방법론·데이터 출처·수집 경고</a></div>
