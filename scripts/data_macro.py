@@ -211,11 +211,24 @@ def collect() -> tuple[dict, dict]:
 
     yf_map = {v[0]: k for k, v in C.YF_MACRO.items()}
     closes = safe(lambda: _yahoo_closes(list(yf_map.keys())), {}, "yahoo macro")
+    # 야후 지수가 며칠 늦거나 하루가 빠지는 문제(12/24): 코스피·코스닥은 네이버 일봉을 우선, 미국·일본·중국 지수는 1시간봉으로 보충
+    import data_kr
+    import yf_gap
+    src = {}
+    for t, sym in (("^KS11", "KOSPI"), ("^KQ11", "KOSDAQ")):
+        nv = safe(lambda sym=sym: data_kr._naver_ohlcv(sym, 760)["close"], None, f"네이버 지수 {sym}")
+        if nv is not None and len(nv):
+            old = closes.get(t)
+            closes[t] = nv if old is None else nv.combine_first(old[old.index < nv.index[0]]).sort_index()
+            src[t] = "네이버 금융"
+    for mk, tks in (("US", ("^GSPC", "^NDX", "^SOX", "^VIX", "TLT", "HYG")), ("JP", ("^N225",)), ("CN", ("000001.SS",))):
+        sub_ = {t: closes[t] for t in tks if t in closes}
+        closes.update(safe(lambda: yf_gap.fill_series(sub_, mk, "지수"), sub_, f"{mk} 지수 누락 보정") or sub_)
     for t, s in closes.items():
         k = yf_map[t]
         raw[k] = s
         _, name, group, unit = C.YF_MACRO[k]
-        cards[k] = describe(k, s, name, group, unit, "Yahoo Finance")
+        cards[k] = describe(k, s, name, group, unit, src.get(t, "Yahoo Finance"))
 
     fred_fail = 0
     for k, (sid, name, group, unit) in C.FRED_SERIES.items():

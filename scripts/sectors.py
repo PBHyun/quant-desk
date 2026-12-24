@@ -223,6 +223,7 @@ def _stock_row(c: dict, d: dict) -> dict:
     nm = us_names_ko.KO.get(c["code"]) if c["market"] == "US" else None
     r = {"code": c["code"], "name": nm or c["name"], "name_en": c["name"] if nm else None, "mk": c["market"], "ex": c.get("exchange", ""), "price": _f(px, 4),
          "day": pd.Timestamp(cl.index[-1]).strftime("%Y-%m-%d"),
+         "pday": pd.Timestamp(cl.index[-2]).strftime("%Y-%m-%d") if len(cl) > 1 else None,
          "chg1d": _f(cl.iloc[-1] / cl.iloc[-2] - 1) if len(cl) > 1 else None, "extra": bool(c.get("extra"))}
     for n in HORIZONS:
         r[f"r{n}"] = _f(cl.iloc[-1] / cl.iloc[-n - 1] - 1) if len(cl) > n else None

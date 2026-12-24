@@ -9,6 +9,8 @@ from datetime import datetime, timedelta, timezone
 import pandas as pd
 import yfinance as yf
 
+import yf_gap
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 KST = timezone(timedelta(hours=9))
 
@@ -48,10 +50,12 @@ def main(out_path: str):
             fails += 1
             continue
         close = df["Close"] if isinstance(df.columns, pd.MultiIndex) else df[["Close"]].rename(columns={"Close": part[0]})
-        for t in part:
-            if t not in close:
-                continue
-            s = close[t].dropna()
+        ser = {t: close[t].dropna() for t in part if t in close}
+        ser = {t: s for t, s in ser.items() if len(s)}
+        for s in ser.values():
+            s.index = pd.to_datetime(s.index).tz_localize(None)
+        ser = yf_gap.fill_series(ser, "US", "30분 시세")        # 야후가 하루를 빠뜨리면 1시간봉으로 보충 (이틀치 등락이 하루로 보이던 문제)
+        for t, s in ser.items():
             if len(s) < 2:
                 continue
             px, prev = float(s.iloc[-1]), float(s.iloc[-2])

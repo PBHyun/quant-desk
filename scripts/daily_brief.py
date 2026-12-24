@@ -162,7 +162,11 @@ FAIL = [("KRX 수급 건너뜀", "KRX 수급 실패 → 네이버로 대체 (금
         ("국내 업종 분류를 받지 못함", "국내 업종 분류 실패 → DART 업종코드로 대체"), ("일본 요약", "일본 자료 수집 실패")]
 
 
-def _index(cards: dict, keys) -> list[dict]:
+IDX = ("KOSPI", "KOSDAQ", "SPX", "NDX", "SOX", "VIX")
+
+
+def _index(cards: dict, keys, day: str | None = None, pday: str | None = None) -> list[dict]:
+    """지수 카드. 종목 시세보다 기준일이 늦거나 직전 거래일 값이 빠진 지수는 하루 등락을 비워 잘못된 등락이 나오지 않게 함."""
     out = []
     for k in keys:
         c = cards.get(k) or {}
@@ -170,6 +174,9 @@ def _index(cards: dict, keys) -> list[dict]:
             dt = c.get("date")
             out.append({"key": k, "name": c["name"], "last": c["last"], "r1": c.get("chg1d"), "r5": c.get("chg1w"), "mode": c.get("mode", "pct"),
                         "unit": c.get("unit"), "day": dt if isinstance(dt, str) else pd.Timestamp(dt).strftime("%Y-%m-%d")})
+            x, sr = out[-1], c.get("series") or []
+            if k in IDX and day and (x["day"] < day or (pday and x["day"] == day and len(sr) > 1 and sr[-2][0] != pday)):
+                x.update(r1=None, bad=True)
     return out
 
 
@@ -211,9 +218,10 @@ def build(sect: dict, macro: dict, strat: dict, com: list[dict], jp: dict | None
         xs = _members(mk, sect)
         lead, weak = _groups(mk, sect)
         rg = (macro.get("regime") or {}).get(mk) or {}
+        day, pday = _mode_day([x.get("day") for x in xs]), _mode_day([x.get("pday") for x in xs])
         out["markets"][mk] = {
             "day": _mode_day([x.get("day") for x in xs]) or _mode_day([r.get("asof") for r in strat.get("trend") or [] if r["market"] == mk]),
-            "index": _index(cards, keys), "regime": {k: rg.get(k) for k in ("score", "label", "cls", "exposure")},
+            "prev": pday, "index": _index(cards, keys, day, pday), "regime": {k: rg.get(k) for k in ("score", "label", "cls", "exposure")},
             "breadth": (macro.get("breadth") or {}).get(mk), "lead": lead, "weak": weak, "contrib": _contrib(xs),
             "quad": _quad(mk, xs, sect["markets"][mk].get("bench") or {}), "agree": _agree(mk, sect, strat, com), "themes": _themes(mk, sect)}
         if mk == "KR":
@@ -230,5 +238,12 @@ def build(sect: dict, macro: dict, strat: dict, com: list[dict], jp: dict | None
     out["mood"] = {"pendulum": {k: pend.get(k) for k in ("score", "rating")}, "liquidity": {k: liq.get(k) for k in ("score", "label")}}
     bad = ("실패", "건너뜀", "못함", "없음")
     out["fails"] = [msg for key, msg in FAIL if any(key in w and any(b in w for b in bad) for w in warns or [])]
+    for mk, ko in (("KR", "한국"), ("US", "미국")):
+        m = out["markets"].get(mk) or {}
+        if m.get("day") and m.get("prev") and len(pd.bdate_range(m["prev"], m["day"])) > 2:
+            out["fails"].append(f"{ko} 하루 등락은 {m['prev'][5:].replace('-', '/')} 종가 대비 (그 사이 평일은 휴장이거나 시세 누락)")
+        old = [x["name"] for x in m.get("index") or [] if x.get("bad")]
+        if old:
+            out["fails"].append(f"{ko} 지수 {', '.join(old)}: 최신 자료가 아니어서 하루 등락을 비움")
     out["lines"] = headline(out)
     return out

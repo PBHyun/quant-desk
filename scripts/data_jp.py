@@ -70,6 +70,8 @@ def collect() -> dict:
     if "^N225" not in px and "1306.T" not in px:
         log.warning("일본 시세 수집 실패: 지수 없음")
         return {}
+    import yf_gap
+    px = safe(lambda: yf_gap.fill_series(px, "JP", "일본"), px, "일본 일봉 누락 보정") or px
     # 기준일 = 대형주 다수가 가진 마지막 거래일
     last = pd.Series([px[t].index[-1] for t in LARGE if t in px])
     day = last.mode().iloc[-1] if len(last) else px.get("^N225", px.get("1306.T")).index[-1]
