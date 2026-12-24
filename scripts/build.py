@@ -1173,9 +1173,9 @@ def build():
                             for i, r in df[["open", "high", "low", "close", "volume"]].iterrows()]}
         if c["flows"] is not None:
             fl = c["flows"].tail(40)
-            g = lambda r, k: (None if k not in fl or r[k] != r[k] else float(r[k]))
+            g = lambda r, k: (None if k not in fl or pd.isna(r[k]) else float(r[k]))      # KRX 원본에 빈 칸(None)이 섞여 올 수 있음
             # [날짜, 외국인 수량, 기관 수량, 외인보유율, 외국인 금액, 기관 금액, 연기금 금액, 투신 금액, 사모 금액] — 앞 4칸은 기존 형식 유지
-            payload["flows"] = [[i.strftime("%Y-%m-%d"), r.foreign, r.inst, r.foreign_ratio, g(r, "foreign_amt"), g(r, "inst_amt"),
+            payload["flows"] = [[i.strftime("%Y-%m-%d"), g(r, "foreign"), g(r, "inst"), g(r, "foreign_ratio"), g(r, "foreign_amt"), g(r, "inst_amt"),
                                  g(r, "pension_amt"), g(r, "trust_amt"), g(r, "pe_amt")] for i, r in fl.iterrows()]
         write_json(os.path.join(C.DATA_DIR, "charts", f"{c['market']}_{c['code']}.json"), payload)
         n += 1
