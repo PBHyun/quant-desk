@@ -283,3 +283,10 @@ body.bprint{background:#fff;font-size:8.5pt;line-height:1.35;max-width:190mm;mar
 }
 .bprint .duo>div{display:block!important}.bprint .duo .card{height:100%}.bprint .brief .g2{grid-template-columns:1fr 1fr!important}
 .bprint .bqr{font-size:8pt;padding:1.4px 0;grid-template-columns:minmax(0,1fr) 38px 44px}.bprint .bqr b{white-space:nowrap}.bprint .bqh{padding:0}
+
+/* 12/24 AI 위원회·모의매매 안의 작은 탭 */
+.hubtabs{display:inline-flex;max-width:100%;gap:4px;margin:0 0 14px;padding:4px;border:1px solid var(--line);border-radius:10px;background:var(--panel)}
+.hubtabs a{padding:8px 16px;border-radius:7px;color:var(--sub);font-size:15px;font-weight:700;text-decoration:none;white-space:nowrap;text-align:center}
+.hubtabs a.on{background:#3b5bdb;color:#fff}
+@media (max-width:700px){.hubtabs{display:flex}.hubtabs a{flex:1;padding:9px 4px}}
+.grid>*{min-width:0}   /* 넓은 표가 카드를 밀어 휴대폰 화면이 옆으로 넘치던 문제 */

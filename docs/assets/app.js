@@ -94,6 +94,9 @@ try { if (localStorage.qdTheme === 'light') document.body.classList.add('light')
 
 // 예전 주소 → 새 탭 (즐겨찾기 유지)
 const ALIAS = {trend: ['screen', 'trend'], value: ['screen', 'value'], flow: ['screen', 'flow'], lowpbr: ['screen', 'lowpbr'], summary: ['macro', 'flows'], tracker: ['paper'], gurus: ['inst13']};
+// AI 위원회·모의매매 메뉴 안의 작은 탭 (주소는 각각 그대로 → 즐겨찾기·뒤로 가기 유지)
+const HUB = [['paper', '모의매매'], ['committee', 'AI 위원회'], ['verify', '검증·백테스트']];
+const hubTabs = k => `<div class="hubtabs" role="tablist">${HUB.map(([h, n]) => `<a role="tab" href="#${h}" aria-selected="${h === k}" class="${h === k ? 'on' : ''}">${n}</a>`).join('')}</div>`;
 function route() {
   let v = (location.hash || '#brief').slice(1), jumpTo = null;
   if (ALIAS[v]) {
@@ -101,7 +104,7 @@ function route() {
     if (to === 'screen') { UI.ss = x; if (['flow', 'lowpbr'].includes(x) && !['KOSPI', 'KOSDAQ'].includes(UI.su)) UI.su = 'KOSPI'; } else jumpTo = x;
     history.replaceState(null, '', '#' + to); v = to;
   }
-  document.querySelectorAll('nav a').forEach(a => a.classList.toggle('on', a.getAttribute('href') === '#' + v));
+  document.querySelectorAll('nav a').forEach(a => a.classList.toggle('on', a.getAttribute('href') === '#' + (HUB.some(h => h[0] === v) ? 'paper' : v)));
   const views = {brief: viewBrief, macro: viewMacro, sector: viewSector, screen: viewScreen, committee: viewCommittee, inst13: viewInst13, paper: viewPaper, verify: viewVerify, method: viewMethod};
   (views[v] || viewBrief)();
   window.scrollTo(0, 0);
@@ -1084,7 +1087,7 @@ function cftcChart(i) {
 
 /* ---------------- 모의매매 ---------------- */
 function viewPaper() {
-  $('#app').innerHTML = `<h2>모의매매</h2>${paperBlock().replace(/^\s*<div class="section"><h2>[\s\S]*?<\/h2>([\s\S]*?)<\/div>/, '<div class="small muted" style="margin:-6px 0 10px">$1</div>')}`;
+  $('#app').innerHTML = `${hubTabs('paper')}<h2>모의매매</h2>${paperBlock().replace(/^\s*<div class="section"><h2>[\s\S]*?<\/h2>([\s\S]*?)<\/div>/, '<div class="small muted" style="margin:-6px 0 10px">$1</div>')}`;
   drawPaperChart();
 }
 /* ---------------- 검증 · 백테스트 ---------------- */
@@ -1101,7 +1104,7 @@ function liveBlock() {
       <td class="l"><span class="tag">${s.status}</span></td><td class="num ${cls(s.ret)}">${pct(s.ret)}</td><td class="num">${sgn(s.r_mult)}</td></tr>`).join('')}</tbody></table></div>`;
 }
 function viewVerify() {
-  $('#app').innerHTML = `<h2>검증 · 백테스트</h2>
+  $('#app').innerHTML = `${hubTabs('verify')}<h2>검증 · 백테스트</h2>
     ${toc([['sig', '추세 신호 검증'], ['bt', 'DART 백테스트'], ['lpt', '저PBR 점수 검증'], ['live', '실시간 신호 성과']])}
     ${secFrom('sig', sgBlock())}${secFrom('bt', btBlock())}${secFrom('lpt', lptBlock())}${secFrom('live', liveBlock())}`;
   drawBtChart();
@@ -1243,9 +1246,9 @@ function blendWeights(rows, k) {
   return {w, clamps, flat, longs, shorts, cash: Math.max(0, 1 - longs)};
 }
 function viewCommittee() {
-  if (!D.com) return $('#app').innerHTML = '<div class="empty">committee.json 이 없습니다.</div>';
+  if (!D.com) return $('#app').innerHTML = hubTabs('committee') + '<div class="empty">committee.json 이 없습니다.</div>';
   const S = D.com.strategies;
-  $('#app').innerHTML = `<h2>AI 직원 위원회 · 버핏 · 멍거 · 그레이엄 · 린치 · 드러켄밀러</h2>
+  $('#app').innerHTML = `${hubTabs('committee')}<h2>AI 직원 위원회 · 버핏 · 멍거 · 그레이엄 · 린치 · 드러켄밀러</h2>
     <div class="muted small" style="margin-bottom:10px">5명이 같은 재무 스냅샷(최소 4개 기간)을 보고 각자 사자·팔자·중립과 확신도(0~100)를 냅니다. 의견은 AI가, 비중은 계산식이 정합니다 — 선택한 전략으로 표를 섞어 목표 비중을 만들고, 한 종목 최대 ${(D.com.max_position * 100).toFixed(0)}%로 자른 뒤 나머지는 현금입니다. ${D.com.llm ? '<b>LLM 모드 켜짐</b>(상위 종목, AI 표시)' : '판단 엔진: 체크리스트 규칙(무료)'}</div>
     ${myBlock()}
     <div class="controls" style="margin-top:14px">
