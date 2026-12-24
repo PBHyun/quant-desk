@@ -157,23 +157,23 @@ function viewHome() {
   const cv = x => x.unit === '%' ? x.last.toFixed(2) + '%' : f2(x.last, x.last >= 1000 && x.unit !== '원' ? 0 : 2);
   const cg = x => !isNum(x.r1) ? '-' : x.mode === 'diff' ? (x.r1 > 0 ? '+' : '') + Math.round(x.r1 * 100) + 'bp' : pct(x.r1);
   const lead = mk === 'JP' ? (m.sectors || []).filter(s => s.ex5 > 0) : m.lead || [], weak = mk === 'JP' ? (m.sectors || []).filter(s => s.ex5 < 0).slice().reverse() : m.weak || [];
-  const nv = H.inv, vb = x => x > 0 ? '샀어요' : '팔았어요', ex = x => `시장보다 ${x > 0 ? '+' : '−'}${Math.abs(x * 100).toFixed(1)}%p`;
-  const inv = nv ? [['p', '개인이'], ['f', '외국인이'], ['i', '기관이']].map(([k, n]) => [n, nv[k + '1'], nv[k + '5']]).sort((a, b) => b[1] - a[1]) : [];
+  const nv = H.inv, ex = x => `지수 대비 ${x > 0 ? '+' : '−'}${Math.abs(x * 100).toFixed(1)}%p`;
+  const inv = nv ? [['p', '개인'], ['f', '외국인'], ['i', '기관']].map(([k, n]) => [n, nv[k + '1'], nv[k + '5']]).sort((a, b) => b[1] - a[1]) : [];
   const c = m.contrib || {};
   $('#app').innerHTML = `<div class="home">
     <div class="hmk" role="tablist">${Object.entries(HN).map(([k, n]) => `<button role="tab" aria-selected="${k === mk}" class="${k === mk ? 'on' : ''}" onclick="UI.hm='${k}';viewHome()">${n}</button>`).join('')}<span>${bday(m.day)} ${m.live ? '장중' : '종가'}</span></div>
-    ${v.title ? `<section class="hc hv"><small>지금 ${HN[mk]} 시장은</small><h2>${esc(v.title)}</h2><p>${esc(v.text)}</p></section>` : ''}
+    ${v.title ? `<section class="hc hv"><small>${HN[mk]} 증시 국면</small><h2>${esc(v.title)}</h2><p>${esc(v.text)}</p></section>` : ''}
     <section class="hc"><div class="hix">${main.map(x => `<div><small>${esc(x.name)}</small><b class="num">${cv(x)}</b><span class="num ${cls(x.r1)}">${cg(x)}</span></div>`).join('') || '<div class="dim">지수 자료 없음</div>'}</div>
-      ${isNum(c.up) ? `<p class="hs">${mk === 'US' ? 'S&P 500에서 ' : ''}오른 종목 ${c.up.toLocaleString()}개, 내린 종목 ${c.down.toLocaleString()}개</p>` : ''}
+      ${isNum(c.up) ? `<p class="hs">${mk === 'US' ? 'S&P 500 구성종목 ' : ''}상승 ${c.up.toLocaleString()} · 하락 ${c.down.toLocaleString()}종목</p>` : ''}
       ${rest.map(x => hrow(esc(x.name), `${cv(x)} <small class="${/^[+-]?0(\.0+)?(bp|%)$/.test(cg(x)) ? '' : cls(x.r1)}">${cg(x)}</small>`)).join('')}</section>
-    <section class="hc"><h3>왜 움직였나</h3>${(H.why || []).length ? H.why.map(w => `<div class="hw"><p>${esc(w.t)}</p><div>${w.src.slice(0, 2).map(a => `<a href="${esc(a.link || '#')}" target="_blank" rel="noopener" title="${esc(a.title)}">${esc((a.source || '기사').replace(/^www\./, ''))}</a>`).join('')}</div></div>`).join('') + `<p class="hs">AI가 기사 제목만 보고 정리했어요${H.why_at ? ` · ${esc(H.why_at.slice(5, 16).replace('-', '/'))}` : ''}</p>`
-      : '<p class="hs">이유가 분명한 기사를 아직 찾지 못했어요.</p>'}</section>
-    ${(H.chg || []).length ? `<section class="hc"><h3>전 거래일과 달라진 점</h3><ul>${H.chg.map(t => `<li>${esc(t)}</li>`).join('')}</ul></section>` : ''}
-    ${inv.length ? `<section class="hc"><h3>누가 샀나 <small>${bday(nv.day)} 하루</small></h3>${inv.map(([n, a, b]) => hrow(`${n} ${vb(a)}${isNum(b) ? ` <small>5일 ${hw(b)}</small>` : ''}`, hw(a), cls(a))).join('')}</section>` : ''}
-    ${lead.length || weak.length ? `<section class="hc"><h3>어디가 강하고 약했나 <small>최근 5거래일</small></h3>
-      ${lead.slice(0, 2).map(g => hrow(`강함 · ${esc(g.name)}`, ex(g.ex5), 'up')).join('')}${weak.slice(0, 2).map(g => hrow(`약함 · ${esc(g.name)}`, ex(g.ex5), 'down')).join('')}
+    <section class="hc"><h3>등락 배경</h3>${(H.why || []).length ? H.why.map(w => `<div class="hw"><p>${esc(w.t)}</p><div>${w.src.slice(0, 2).map(a => `<a href="${esc(a.link || '#')}" target="_blank" rel="noopener" title="${esc(a.title)}">${esc((a.source || '기사').replace(/^www\./, ''))}</a>`).join('')}</div></div>`).join('') + `<p class="hs">AI가 기사 제목 기준으로 요약, 원문 확인 필요${H.why_at ? ` · ${esc(H.why_at.slice(5, 16).replace('-', '/'))}` : ''}</p>`
+      : '<p class="hs">등락 배경이 확인되는 기사 없음</p>'}</section>
+    ${(H.chg || []).length ? `<section class="hc"><h3>전 거래일 대비 변화</h3><ul>${H.chg.map(t => `<li>${esc(t)}</li>`).join('')}</ul></section>` : ''}
+    ${inv.length ? `<section class="hc"><h3>투자자별 순매수 <small>${bday(nv.day)} · 코스피+코스닥</small></h3>${inv.map(([n, a, b]) => hrow(`${n}${isNum(b) ? ` <small>5일 누적 ${hw(b)}</small>` : ''}`, hw(a), cls(a))).join('')}</section>` : ''}
+    ${lead.length || weak.length ? `<section class="hc"><h3>업종 상대강도 <small>최근 5거래일</small></h3>
+      ${lead.slice(0, 2).map(g => hrow(`강세 · ${esc(g.name)}`, ex(g.ex5), 'up')).join('')}${weak.slice(0, 2).map(g => hrow(`약세 · ${esc(g.name)}`, ex(g.ex5), 'down')).join('')}
       ${mk === 'JP' ? '' : '<a class="hm2" href="#sector">업종·테마 더 보기</a>'}</section>` : ''}
-    <section class="hc" id="hcal"><h3>다가오는 일정</h3><p class="hs">불러오는 중…</p></section>
+    <section class="hc" id="hcal"><h3>주요 일정</h3><p class="hs">불러오는 중…</p></section>
     ${X.fails?.length ? `<details class="hf"><summary>자료 상태 ${X.fails.length}건</summary>${X.fails.map(esc).join('<br>')}</details>` : ''}
     <a class="hm2" href="#daily">브리프 전체 보기 · PDF 저장</a></div>`;
   homeCal();
@@ -183,7 +183,7 @@ async function homeCal() {
   const M = await mmLoad(), box = $('#hcal'); if (!box) return;
   const now = new Date(Date.now() + 9 * 3600e3).toISOString(), today = now.slice(0, 10), hm = now.slice(11, 16);
   const ev = (M?.calendar?.events || []).filter(e => e.date > today || (e.date === today && (!e.time || e.time >= hm))).filter(e => (e.imp || 2) >= 2).sort((a, b) => (a.date + (a.time || '99')).localeCompare(b.date + (b.time || '99'))).filter((e, i, A) => A.findIndex(x => x.title === e.title && x.country === e.country) === i).slice(0, 3);
-  box.innerHTML = `<h3>다가오는 일정</h3>${ev.map(e => hrow(`${e.country ? esc(e.country) + ' ' : ''}${esc(calKo(e.title))}`, `${e.date === today ? '오늘' : fd(e.date)} ${esc(e.time || '')}`)).join('') || `<p class="hs">${M ? '예정된 주요 일정이 없어요.' : '일정을 불러오지 못했어요.'}</p>`}<a class="hm2" href="#cal">일정 전체 보기</a>`;
+  box.innerHTML = `<h3>주요 일정</h3>${ev.map(e => hrow(`${e.country ? esc(e.country) + ' ' : ''}${esc(calKo(e.title))}`, `${e.date === today ? '오늘' : fd(e.date)} ${esc(e.time || '')}`)).join('') || `<p class="hs">${M ? '예정된 주요 일정 없음' : '일정 자료 수집 실패'}</p>`}<a class="hm2" href="#cal">일정 전체 보기</a>`;
 }
 /* 전체 종목 검색 (한국 전 종목 + 미국 유니버스) */
 function searchBox() {
