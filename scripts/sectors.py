@@ -301,6 +301,13 @@ def _stock_row(c: dict, d: dict) -> dict:
         for k, a_, q_ in (("f1", "foreign_amt", "foreign"), ("i1", "inst_amt", "inst")):
             v = z.get(a_) if krx else (z.get(q_) * pz if z.get(q_) is not None else None)
             r[k] = _f(v, 0)
+        # 기관 세부(KRX 금액이 있을 때만): 연기금·투신·사모 1·5·20일 → 수급 상위 화면
+        for a_, k in (("pension_amt", "pen"), ("trust_amt", "tru"), ("pe_amt", "pe_")):
+            if krx and a_ in fl:
+                v = pd.to_numeric(fl[a_], errors="coerce")
+                for n in (1, 5, 20):
+                    if v.tail(n).notna().sum() >= max(1, n * 0.6):
+                        r[f"{k}{n}"] = _f(v.fillna(0).tail(n).sum(), 0)
     return r
 
 

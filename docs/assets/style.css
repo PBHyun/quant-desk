@@ -338,3 +338,8 @@ h3+.hr{border-top:0}
 
 .aiT{border:1px solid var(--line);border-radius:4px;padding:0 4px;font-size:11px!important;color:var(--sub)}
 .hinv{width:100%;border-collapse:collapse;font-size:16px}.hinv th,.hinv td{background:none;border:0;border-top:1px solid var(--line);padding:11px 0;text-align:right;white-space:nowrap}.hinv thead th{border-top:0;color:var(--sub);font-size:14px;font-weight:500;padding:4px 0 8px}.hinv tbody th{text-align:left;font-weight:500;color:var(--text);font-size:16px}.hinv small{display:block;font-size:13px;margin-top:2px}
+
+.hinv .go{cursor:pointer}.hinv .go b{text-decoration:underline;text-decoration-color:var(--line);text-underline-offset:5px}.hinv .go:hover b,.hinv .go:focus-visible b{text-decoration-color:currentColor}
+.fv .controls{display:flex;flex-wrap:wrap;gap:8px}.fv .kwrow{margin:6px 0 10px}
+@media (max-width:700px){.fv .controls .seg{width:100%;display:flex}.fv .controls .seg button{flex:1;padding:9px 4px}.fv table{font-size:14px}}
+@media (max-width:700px){.fv .controls .seg:nth-child(n+3){width:calc(50% - 4px)}}

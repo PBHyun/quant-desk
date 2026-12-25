@@ -953,6 +953,12 @@ def krx_login_check() -> bool:
     if KRX_LOGIN["ok"] is not None:
         return KRX_LOGIN["ok"]
     uid, pw = os.environ.get("KRX_ID"), os.environ.get("KRX_PW")
+    from util import now_kst
+    if now_kst().strftime("%Y-%m-%d") >= "2026-12-25":
+        # KRX 가 12/25 부터 통계를 로그인 없이 열고 무료 회원 정보를 파기함 → 로그인하지 않고 비로그인 조회로 (krx_mode)
+        os.environ.pop("KRX_ID", None)
+        os.environ.pop("KRX_PW", None)
+        uid = None
     if not (uid and pw):
         KRX_LOGIN["ok"] = False
         return False
