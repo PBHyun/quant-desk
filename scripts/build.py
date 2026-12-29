@@ -869,9 +869,15 @@ def build():
             info = {"coverage": PIT.coverage(pst), "complete": PIT.complete(pst)}
             if info["complete"]:
                 extra = sorted(PIT.all_codes(pst) - set(long_kr))
+                def _removed_ohlcv(c):
+                    # (12/29) DataFrame 에 `or` 를 쓰면 ValueError(truth value ambiguous)로 빌드 전체가 멈춰서 None·빈 표를 따로 확인
+                    df = safe(lambda: data_kr.long_ohlcv(c), None, f"편출종목 일봉 {c}")
+                    if df is None or df.empty:
+                        df = PIT.ohlcv_krx(c)
+                    return df
+
                 with ThreadPoolExecutor(6) as ex:
-                    got = dict(zip(extra, ex.map(lambda c: safe(lambda: data_kr.long_ohlcv(c), None, f"편출종목 일봉 {c}")
-                                                 or PIT.ohlcv_krx(c), extra)))
+                    got = dict(zip(extra, ex.map(_removed_ohlcv, extra)))
                 got = {c: v for c, v in got.items() if v is not None and len(v) > 60}
                 info.update(removed_codes=len(extra), removed_with_price=len(got))
                 long_kr = {**long_kr, **got}
