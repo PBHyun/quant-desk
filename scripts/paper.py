@@ -126,6 +126,33 @@ def _append(records: list[dict], prev: str) -> str:
     return prev
 
 
+def cost_basis() -> dict:
+    """장부의 체결 기록 → {펀드: {종목: (수량, 평균 단가, 진입일)}}.
+    추가 매수(공매도는 추가 매도)는 가중평균, 일부 청산은 단가 유지, 방향이 바뀌면 새로 진입한 것으로 본다. 수수료·세금 제외."""
+    out: dict = {}
+    if not os.path.exists(LEDGER):
+        return out
+    with open(LEDGER, encoding="utf-8") as fh:
+        for line in fh:
+            r = json.loads(line)
+            if r["type"] == "reset":      # 규칙 개정 → 원금 재시작
+                out[r["fund"]] = {}
+            if r["type"] != "trade":
+                continue
+            book, tk, q, p = out.setdefault(r["fund"], {}), r["ticker"], r["qty"], r["price"]
+            q0, avg, since = book.get(tk, (0, 0.0, r["ts"]))
+            q1 = q0 + q
+            if q1 == 0:
+                book.pop(tk, None)
+            elif q0 * q >= 0:             # 신규·추가
+                book[tk] = (q1, (q0 * avg + q * p) / q1, since)
+            elif q0 * q1 > 0:             # 일부 청산
+                book[tk] = (q1, avg, since)
+            else:                         # 매수 ↔ 공매도 전환
+                book[tk] = (q1, p, r["ts"])
+    return out
+
+
 def _nav(f: dict, px: dict) -> float:
     return f["cash"] + sum(sh * px.get(t, f["last_px"].get(t, 0)) for t, sh in f["pos"].items())
 
@@ -271,7 +298,7 @@ def run(com_rows: list[dict], prices: dict, bench: dict, today: str, iso_week: s
     write_json(STATE, st)
 
     names_all = {(r["market"], r["code"]): r["name"] for r in com_rows}
-    out = []
+    out, basis = [], cost_basis()
     for fid, f in st.items():
         if fid.startswith("_"):
             continue
@@ -287,6 +314,14 @@ def run(com_rows: list[dict], prices: dict, bench: dict, today: str, iso_week: s
         pos = [{"code": t, "name": f["names"].get(t, t), "shares": sh, "price": px.get(t, f["last_px"].get(t)),
                 "value": sh * px.get(t, f["last_px"].get(t, 0)), "weight": sh * px.get(t, f["last_px"].get(t, 0)) / nav if nav else 0}
                for t, sh in f["pos"].items()]
+        for p in pos:   # 매입가(공매도는 매도가)·수익률 — 장부 수량이 실제 보유와 다르면 표시하지 않음
+            q, avg, since = basis.get(fid, {}).get(p["code"], (None, None, None))
+            p["side"] = "short" if p["shares"] < 0 else "long"
+            good = q == p["shares"] and avg and p["price"]
+            p["avg"] = round(avg, 4) if good else None
+            p["since"] = since if good else None
+            p["pnl"] = round((p["price"] - avg) * p["shares"], 2) if good else None
+            p["pnl_ret"] = round((p["price"] / avg - 1) * (1 if p["shares"] > 0 else -1), 6) if good else None
         pos.sort(key=lambda p: -abs(p["value"]))
         out.append({"pending": bool(f.get("pending")), "id": fid, "strategy": f["strategy"], "strategy_name": STRATEGIES[f["strategy"]]["name"], "market": mk,
                     "start": f["start"], "capital": CAPITAL[mk], "nav": nav, "ret": nav / CAPITAL[mk] - 1,

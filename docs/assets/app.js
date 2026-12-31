@@ -1531,6 +1531,7 @@ function paperBlock() {
       ${D.alerts.recent.slice(0, 8).map(a => `<details style="margin:4px 0"><summary class="small"><span class="tag ${a.level === 'warn' ? 's-관심' : ''}">${a.ts}</span> ${esc(a.title)}</summary><div class="small muted" style="padding:4px 0 4px 16px">${a.lines.map(esc).join('<br>')}</div></details>`).join('')}</div>` : ''}
     <div class="grid g3">${P.funds.map(card).join('')}</div>
     ${(P.archive || []).length ? `<div class="small muted" style="margin-top:6px">이전 규칙(v1) 기록 — 12/10 규칙 개정으로 원금에서 재시작: ${P.archive.map(a => `${esc(a.id.replace(/_v\d+$/, '').replace('deep_value', '딥밸류').replace('fundamental_ls', '롱숏').replace('inflections', '인플렉션'))} ${a.start}~${a.end} <span class="${cls(a.ret)}">${pct(a.ret, 1)}</span>`).join(' · ')}</div>` : ''}
+    ${paperHoldings(f)}
     <div class="card" style="margin-top:12px"><h3>${f.strategy_name} · ${f.market} 수익 곡선 <span class="small muted">NAV ${price(f.nav, f.market)}${f.live ? ` · 장중 ${price(f.nav_live, f.market)} (${f.live.slice(11)})` : ''} · 마지막 리밸런싱 ${f.last_rebal_week || '-'}</span></h3>
       <div class="legend"><span><i style="background:#7c9cff"></i>펀드 NAV</span><span><i style="background:#8b94a7"></i>벤치마크(같은 원금)</span></div><div id="pchart" class="chart sm"></div></div>
     <div class="grid g2" style="margin-top:12px"><div class="card"><h3>연도별 · 누적 수익률 <span class="small muted">시작 원금 ${f.market === 'KR' ? '1억원' : '$10만'} 대비</span></h3>
@@ -1539,12 +1540,31 @@ function paperBlock() {
       <div class="card"><h3>마지막 리밸런싱 근거 <span class="small muted">${esc(f.last_why?.ts || '-')} · ${esc(f.last_why?.reason || '')}</span></h3>
       ${Object.keys(f.last_why?.acts || {}).length ? `<div class="tablewrap" style="max-height:340px;overflow:auto"><table><thead><tr><th class="l">종목</th><th>동작</th><th>비중</th><th class="l">근거 (순위 · 직원 의견)</th></tr></thead><tbody>
       ${Object.entries(f.last_why.acts).sort((a, b) => Math.abs(b[1].w) - Math.abs(a[1].w)).map(([t, a]) => `<tr><td class="l"><b>${esc((f.last_why.names || {})[t] || t)}</b> <span class="dim small">${esc(t)}</span></td><td><span class="tag ${a.act === '신규' || a.act === '증액' ? 'ok' : a.act === '편출' || a.act === '감액' ? 's-매도' : ''}">${a.act}</span></td><td class="num">${(a.w0 * 100).toFixed(1)}→${(a.w * 100).toFixed(1)}%</td><td class="l small" style="white-space:normal;min-width:280px">${esc(a.why || '')}</td></tr>`).join('')}</tbody></table></div>` : '<div class="muted small">다음 리밸런싱부터 종목별 근거가 기록됩니다.</div>'}</div></div>
-    <div class="grid g2" style="margin-top:12px"><div class="card"><h3>현재 보유</h3>${f.positions.length ? `<div class="tablewrap"><table><thead><tr><th class="l">종목</th><th>수량</th><th>현재가</th><th>평가액</th><th>비중</th></tr></thead><tbody>
-      ${f.positions.map(p => { const cr = (D.com?.rows || []).find(x => x.market === f.market && x.code === p.code) || {market: f.market}; return `<tr onclick="comDetail('${f.market}','${p.code}')"><td class="l">${esc(p.name)} <span class="dim small">${p.code}${cr.mcap ? ` · ${capBucket(cr)} ${capTxt(cr)}` : ''}</span></td><td class="num ${p.shares < 0 ? 'down' : ''}">${p.shares.toLocaleString()}</td><td class="num">${price(p.price, f.market)}${isNum(p.price_live) ? `<br><span class="small ${cls(p.price_live - p.price)}">장중 ${price(p.price_live, f.market)}</span>` : ''}</td><td class="num">${price(p.value, f.market)}</td><td class="num">${(p.weight * 100).toFixed(1)}%</td></tr>`; }).join('')}</tbody></table></div>` : '<div class="muted small">보유 없음 (전액 현금)</div>'}</div>
-      <div class="card"><h3>장부 (최근)</h3><div class="tablewrap" style="max-height:340px;overflow:auto"><table><thead><tr><th class="l">일자</th><th class="l">내용</th><th>수량</th><th>체결가</th><th>비용</th></tr></thead><tbody>
+    <div><div class="card" style="margin-top:12px"><h3>장부 (최근)</h3><div class="tablewrap" style="max-height:340px;overflow:auto"><table><thead><tr><th class="l">일자</th><th class="l">내용</th><th>수량</th><th>체결가</th><th>비용</th></tr></thead><tbody>
       ${P.recent.filter(r => r.fund === f.id).slice(0, 60).map(r => r.type === 'reset' ? `<tr><td class="l">${r.ts}</td><td class="l" colspan="4"><b style="color:var(--warn)">${esc(r.note)}</b></td></tr>` : r.type === 'rebalance' ? `<tr><td class="l">${r.ts}</td><td class="l" colspan="4"><b>${esc(r.note)}</b>${r.why ? `<details><summary class="small muted">종목별 근거 ${Object.keys(r.why).length}건</summary><div class="small muted">${Object.entries(r.why).map(([t, w]) => `${esc(t)}: ${esc(w)}`).join('<br>')}</div></details>` : ''}</td></tr>`
         : `<tr><td class="l">${r.ts}</td><td class="l">${r.qty > 0 ? '매수' : '매도'} ${esc((f.positions.find(p => p.code === r.ticker) || {}).name || r.ticker)}</td><td class="num ${r.qty > 0 ? 'up' : 'down'}">${r.qty.toLocaleString()}</td><td class="num">${price(r.price, f.market)}</td><td class="num">${price(r.cost, f.market)}</td></tr>`).join('')}</tbody></table></div>
         <div class="small dim" style="margin-top:6px">각 기록은 직전 기록의 해시를 포함해 저장되므로, 과거 체결을 고치면 무결성 검사에서 드러납니다.</div></div></div>`;
+}
+// 현재 보유 — 매수/공매도로 나눠 매입가·현재가·수익률 (미국은 30분 시세가 있으면 그 가격으로)
+function paperHoldings(f) {
+  const mk = f.market, money = v => !isNum(v) ? '-' : (v > 0 ? '+' : v < 0 ? '-' : '') + price(Math.abs(v), mk);
+  if (!f.positions.length) return `<div class="card" style="margin-top:12px"><h3>현재 보유</h3><div class="muted small">보유 없음 (전액 현금)</div></div>`;
+  const rows = f.positions.map(p => {
+    const now = isNum(p.price_live) ? p.price_live : p.price, ok = isNum(p.avg) && isNum(now);
+    return {...p, now, val: now * p.shares, pl: ok ? (now - p.avg) * p.shares : null, r: ok ? (now / p.avg - 1) * (p.shares < 0 ? -1 : 1) : null};
+  });
+  const table = (list, short) => {
+    if (!list.length) return '';
+    const known = list.filter(p => isNum(p.pl)), pl = known.reduce((s, p) => s + p.pl, 0), cost = known.reduce((s, p) => s + Math.abs(p.avg * p.shares), 0);
+    return `<div style="margin-top:10px"><b><span class="tag ${short ? 's-매도' : 'ok'}">${short ? '공매도' : '매수'}</span> ${list.length}종목</b>
+      ${cost ? `<span class="small muted">평가손익 <b class="${cls(pl)}">${money(pl)} (${pct(pl / cost, 1)})</b></span>` : ''}</div>
+      <div class="tablewrap"><table class="phold"><thead><tr><th class="l">종목</th><th>수익률</th><th>${short ? '매도가' : '매입가'}</th><th>현재가</th><th>평가손익</th><th>수량</th><th>평가액</th><th>비중</th><th>${short ? '매도일' : '매입일'}</th></tr></thead><tbody>
+      ${list.map(p => `<tr onclick="comDetail('${mk}','${p.code}')"><td class="l name"><b>${esc(p.name)}</b><small>${p.code}</small></td><td class="num ${cls(p.r)}"><b>${pct(p.r, 1)}</b></td><td class="num">${price(p.avg, mk)}</td><td class="num">${price(p.now, mk)}</td><td class="num ${cls(p.pl)}">${money(p.pl)}</td><td class="num">${Math.abs(p.shares).toLocaleString()}</td><td class="num">${price(Math.abs(p.val), mk)}</td><td class="num">${(Math.abs(p.weight) * 100).toFixed(1)}%</td><td class="num small muted">${p.since ? p.since.slice(5).replace('-', '/') : '-'}</td></tr>`).join('')}</tbody></table></div>`;
+  };
+  const S = rows.filter(p => p.shares < 0);
+  return `<div class="card" style="margin-top:12px"><h3>현재 보유 <span class="small muted">${f.strategy_name} · ${mk === 'KR' ? '국내' : '미국'}${f.live ? ` · 시세 ${f.live.slice(11)}` : ''}</span></h3>
+    ${table(rows.filter(p => p.shares > 0), false)}${table(S, true)}
+    <div class="small dim" style="margin-top:6px">매입가는 장부 체결가의 평균(수수료·세금·배당 제외)입니다.${S.length ? ' 공매도는 판 가격보다 주가가 내리면 수익(+)입니다.' : ''}</div></div>`;
 }
 function drawPaperChart() {
   const P = D.paper; if (!P || !P.funds?.length || !$('#pchart')) return;
