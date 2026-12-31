@@ -309,6 +309,90 @@ def collect(market: str, codes: list[str], infos: dict | None = None) -> dict[st
     return {c: cache[c]["periods"] for c in codes if c in cache}
 
 
+# ---------------------------------------------------------------- 미국 상장 외국 기업: 재무 통화 → 달러
+def _eps_ratio(info: dict, periods: list[dict]) -> float | None:
+    """재무제표 EPS(현지 통화) ÷ Yahoo 달러 EPS. 달러로 보고하는 회사는 1 안팎."""
+    a, b = (periods[0].get("eps") if periods else None), (info or {}).get("trailingEps")
+    return a / b if a and b else None
+
+
+def currency_suspects(infos: dict) -> set[str]:
+    cache = read_json(os.path.join(C.STATE_DIR, "fin_us.json"), {}) or {}
+    out = set()
+    for t, i in infos.items():
+        if t.startswith("_") or not isinstance(i, dict) or i.get("financialCurrency"):
+            continue
+        r = _eps_ratio(i, (cache.get(t) or {}).get("periods") or [])
+        if r is not None and not 0.9 <= r <= 1.1:
+            out.add(t)
+    return out
+
+
+def usd_rates(curs: set[str], implied: dict[str, float]) -> dict[str, float]:
+    """1달러당 현지 통화. Yahoo 환율 → 지난 실행 값 → 같은 통화 기업들의 EPS 비율 중앙값 순."""
+    path = os.path.join(C.STATE_DIR, "fx_us.json")
+    old, out = read_json(path, {}) or {}, {}
+    for c in sorted(curs):
+        def one(c=c):
+            import yfinance as yf
+            return float(yf.Ticker(f"{c}=X").history(period="7d")["Close"].dropna().iloc[-1])
+        v = safe(one, None, f"환율 {c}") or old.get(c) or implied.get(c)
+        if v and v > 0:
+            out[c] = v
+            if implied.get(c) and not 0.75 <= v / implied[c] <= 1.33:
+                log.warning("환율 %s %.4g 가 EPS 로 역산한 %.4g 와 다름", c, v, implied[c])
+    if out:
+        write_json(path, {**old, **out})
+    return out
+
+
+def normalize_us(infos: dict, fin: dict, quarters: dict) -> tuple[dict, dict, dict]:
+    """외국 통화로 보고하는 회사(ADR 등)의 재무를 달러로 통일. 과거 기간도 같은 환율을 써서 성장률은 바뀌지 않는다.
+    (12/31: 달러 주가 ÷ 위안·대만달러 EPS 로 NTES PER 2.1배, TSM 적정가 $4,892 처럼 잘못 싸게 잡히던 문제)"""
+    infos, fin, quarters = dict(infos or {}), dict(fin), dict(quarters)
+    cur, ratios = {}, {}
+    for t, i in infos.items():
+        if t.startswith("_") or not isinstance(i, dict):
+            continue
+        r, c = _eps_ratio(i, fin.get(t) or []), i.get("financialCurrency")
+        if c and c != (i.get("currency") or "USD"):
+            cur[t] = c
+            if r and r > 0:
+                ratios.setdefault(c, []).append(r)
+        elif not c and r and r >= 3:      # 통화 정보를 아직 못 받음 → EPS 비율로 임시 환산
+            cur[t] = None
+    rates = usd_rates(set(filter(None, cur.values())), {c: float(np.median(v)) for c, v in ratios.items()})
+    n = 0
+    for t, c in cur.items():
+        i, ps = dict(infos[t]), fin.get(t) or []
+        fx = rates.get(c) if c else _eps_ratio(i, ps)
+        k = 1 / fx if fx else None        # 환율을 못 구하면 주당 가치는 비워 둠(잘못된 값보다 낫다)
+        mul = lambda v, m=1.0: v * k * m if v is not None and k else None
+        # 주당 순자산·FCF 의 주식수가 ADR 기준과 다르면 시총 ÷ 주가로 맞춤
+        px = i["trailingEps"] * i["trailingPE"] if i.get("trailingEps") and i.get("trailingPE") else None
+        real = i["marketCap"] / px if px and i.get("marketCap") else None
+        new = []
+        for p in ps:
+            sh = ps[0].get("shares")
+            m = sh / real if sh and real and not 0.6 <= sh / real <= 1.6 else 1.0
+            new.append({**p, "revenue": mul(p.get("revenue")), "eps": mul(p.get("eps")), "bvps": mul(p.get("bvps"), m),
+                        "fcfps": mul(p.get("fcfps"), m), "shareholder_yield_cash": mul(p.get("shareholder_yield_cash")),
+                        "source": f"Yahoo ({c or '현지 통화'}→USD)"})
+        if ps:
+            fin[t] = new
+        if quarters.get(t):
+            quarters[t] = [{**q, **{x: mul(q.get(x)) for x in ("revenue", "op", "ni", "eps")}} for q in quarters[t]]
+        te, fe = i.get("trailingEps"), i.get("forwardEps")
+        if fe and te and abs(fe) > abs(te) * 20:
+            i["forwardEps"], i["forwardPE"] = mul(fe), None
+        i.update(bookValue=new[0]["bvps"] if new else None, priceToBook=None, enterpriseToEbitda=None,
+                 freeCashflow=mul(i.get("freeCashflow")), totalRevenue=mul(i.get("totalRevenue")))
+        infos[t] = i
+        n += 1
+    log.info("미국 상장 외국 기업 달러 환산: %d종목, 환율 %s", n, {c: round(v, 3) for c, v in rates.items()})
+    return infos, fin, quarters
+
+
 def cached_quarters(market: str) -> dict[str, list]:
     cache = read_json(os.path.join(C.STATE_DIR, f"fin_{market.lower()}.json"), {}) or {}
     return {c: v["quarters"] for c, v in cache.items() if isinstance(v, dict) and v.get("quarters")}

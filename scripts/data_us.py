@@ -268,7 +268,8 @@ FUND_FIELDS = ["trailingPE", "forwardPE", "priceToBook", "returnOnEquity", "retu
                "heldPercentInstitutions", "targetMeanPrice", "recommendationMean", "numberOfAnalystOpinions",
                "bookValue", "trailingEps", "forwardEps", "sector", "industry", "shortName", "currentRatio",
                "enterpriseToEbitda", "beta", "sharesOutstanding", "totalRevenue", "dividendRate",
-               "earningsTimestamp", "earningsTimestampStart", "earningsTimestampEnd", "isEarningsDateEstimate"]
+               "earningsTimestamp", "earningsTimestampStart", "earningsTimestampEnd", "isEarningsDateEstimate",
+               "currency", "financialCurrency"]
 
 
 def _info(t: str) -> dict:
@@ -296,7 +297,10 @@ def fundamentals(tickers: list[str]) -> dict[str, dict]:
         except Exception:
             return 999
 
-    due = sorted([t for t in tickers if age(t) >= 1], key=age, reverse=True)[:INFO_PER_RUN]
+    # 재무 통화를 아직 모르는 종목 중, 재무제표 EPS 와 달러 EPS 가 어긋나는(=외국 통화 의심) 종목을 먼저 받음
+    import data_fin
+    odd = data_fin.currency_suspects(cache)
+    due = sorted([t for t in tickers if age(t) >= 1 or t in odd], key=lambda t: (t in odd, age(t)), reverse=True)[:INFO_PER_RUN]
     rl, lock = {"n": 0}, threading.Lock()
 
     def job(t):

@@ -362,3 +362,4 @@ h3+.hr{border-top:0}
 .why{font-size:14.5px;line-height:1.65;padding:6px 0;white-space:normal}.why>b{display:block;margin-top:6px}.rvw tr.whyr td{cursor:default;white-space:normal;background:var(--panel2)}
 @media (max-width:700px){.sect .controls .seg{flex-wrap:wrap}.ovr{grid-template-columns:84px 1fr}.rvw th,.rvw td{padding:8px 5px}.rvw table{font-size:14px}.rvw td.l{white-space:normal}.rvw td.name b,.rvw td.name small{max-width:120px}}
 @media (max-width:1000px){.rvw .hm{display:none}}
+.mont td.r-up,.mont b.r-up{color:#d3222a}.mont td.r-dn,.mont b.r-dn{color:#1a56db}

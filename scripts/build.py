@@ -426,8 +426,10 @@ def collect():
             etf[code] = d
     import data_fin
     fin = {("KR", c): v for c, v in data_fin.collect("KR", list(kr_px.keys())).items()}
-    fin.update({("US", c): v for c, v in data_fin.collect("US", list(us_px.keys()), us_fund).items()})
-    fin_q = {("US", c): q for c, q in data_fin.cached_quarters("US").items()}
+    fin_us, q_us = data_fin.collect("US", list(us_px.keys()), us_fund), data_fin.cached_quarters("US")
+    us_fund, fin_us, q_us = safe(lambda: data_fin.normalize_us(us_fund, fin_us, q_us), (us_fund, fin_us, q_us), "외국 기업 달러 환산")
+    fin.update({("US", c): v for c, v in fin_us.items()})
+    fin_q = {("US", c): q for c, q in q_us.items()}
     mark("ETF·재무 이력")
     kr_secval = safe(data_kr.sector_val, {}, "KRX 업종·PER") or {}
     kr_sectors = {k: v[0] for k, v in (kr_secval.get("map") or {}).items() if v and v[0]}
