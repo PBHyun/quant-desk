@@ -126,31 +126,61 @@ def _append(records: list[dict], prev: str) -> str:
     return prev
 
 
-def cost_basis() -> dict:
-    """장부의 체결 기록 → {펀드: {종목: (수량, 평균 단가, 진입일)}}.
-    추가 매수(공매도는 추가 매도)는 가중평균, 일부 청산은 단가 유지, 방향이 바뀌면 새로 진입한 것으로 본다. 수수료·세금 제외."""
-    out: dict = {}
+def replay() -> tuple[dict, dict]:
+    """장부를 처음부터 다시 돌려 (보유 단가, 청산 기록)을 만든다.
+    보유 {펀드: {종목: {qty, avg, since, cost, why}}} · 청산 {펀드: [{…}]}
+    추가 진입은 가중평균, 일부 청산은 단가 유지, 방향이 바뀌면 청산 후 새 진입. 청산 손익은 수수료·세금을 뺀 값."""
+    held: dict = {}
+    closed: dict = {}
+    why: dict = {}
     if not os.path.exists(LEDGER):
-        return out
+        return held, closed
     with open(LEDGER, encoding="utf-8") as fh:
         for line in fh:
             r = json.loads(line)
+            fid = r["fund"]
             if r["type"] == "reset":      # 규칙 개정 → 원금 재시작
-                out[r["fund"]] = {}
+                held[fid], closed[fid], why[fid] = {}, [], {}
+            elif r["type"] == "rebalance":
+                why[fid] = r.get("why") or {}
             if r["type"] != "trade":
                 continue
-            book, tk, q, p = out.setdefault(r["fund"], {}), r["ticker"], r["qty"], r["price"]
-            q0, avg, since = book.get(tk, (0, 0.0, r["ts"]))
-            q1 = q0 + q
-            if q1 == 0:
-                book.pop(tk, None)
-            elif q0 * q >= 0:             # 신규·추가
-                book[tk] = (q1, (q0 * avg + q * p) / q1, since)
-            elif q0 * q1 > 0:             # 일부 청산
-                book[tk] = (q1, avg, since)
-            else:                         # 매수 ↔ 공매도 전환
-                book[tk] = (q1, p, r["ts"])
-    return out
+            book, tk, q, p = held.setdefault(fid, {}), r["ticker"], r["qty"], r["price"]
+            w, fee = why.get(fid, {}).get(tk, ""), r.get("cost") or 0.0
+            h = book.get(tk)
+            if h and h["qty"] * q < 0:    # 청산 (전량·일부·방향 전환)
+                n = min(abs(q), abs(h["qty"]))
+                sg = 1 if h["qty"] > 0 else -1
+                c_in, c_out = h["cost"] * n / abs(h["qty"]), fee * n / abs(q)
+                pnl = (p - h["avg"]) * n * sg - c_in - c_out
+                closed.setdefault(fid, []).append({
+                    "code": tk, "side": "long" if sg > 0 else "short", "qty": n, "full": n == abs(h["qty"]),
+                    "in": round(h["avg"], 4), "out": p, "since": h["since"], "date": r["ts"], "days": _days(h["since"], r["ts"]),
+                    "pnl": round(pnl, 2), "ret": round(pnl / (h["avg"] * n), 6), "why_in": h["why"], "why_out": w})
+                h["cost"] -= c_in
+                h["qty"] += n * -sg
+                q, fee = q + n * sg, fee - c_out
+                if h["qty"] == 0:
+                    book.pop(tk)
+                    h = None
+            if q:                         # 신규·추가
+                if h:
+                    h["avg"] = (h["qty"] * h["avg"] + q * p) / (h["qty"] + q)
+                    h["qty"] += q
+                    h["cost"] += fee
+                else:
+                    book[tk] = {"qty": q, "avg": p, "since": r["ts"], "cost": fee, "why": w}
+    return held, closed
+
+
+def review(closed: list[dict]) -> dict:
+    """청산 기록 요약: 건수·승률·평균 이익/손실·실현손익·평균 보유일."""
+    win = [c["ret"] for c in closed if c["pnl"] > 0]
+    los = [c["ret"] for c in closed if c["pnl"] <= 0]
+    avg = lambda x: sum(x) / len(x) if x else None
+    return {"n": len(closed), "win": len(win), "win_rate": len(win) / len(closed) if closed else None,
+            "avg_win": avg(win), "avg_loss": avg(los), "pnl": round(sum(c["pnl"] for c in closed), 2),
+            "days": avg([c["days"] for c in closed])}
 
 
 def _nav(f: dict, px: dict) -> float:
@@ -298,7 +328,7 @@ def run(com_rows: list[dict], prices: dict, bench: dict, today: str, iso_week: s
     write_json(STATE, st)
 
     names_all = {(r["market"], r["code"]): r["name"] for r in com_rows}
-    out, basis = [], cost_basis()
+    out, (basis, closed_all) = [], replay()
     for fid, f in st.items():
         if fid.startswith("_"):
             continue
@@ -315,7 +345,9 @@ def run(com_rows: list[dict], prices: dict, bench: dict, today: str, iso_week: s
                 "value": sh * px.get(t, f["last_px"].get(t, 0)), "weight": sh * px.get(t, f["last_px"].get(t, 0)) / nav if nav else 0}
                for t, sh in f["pos"].items()]
         for p in pos:   # 매입가(공매도는 매도가)·수익률 — 장부 수량이 실제 보유와 다르면 표시하지 않음
-            q, avg, since = basis.get(fid, {}).get(p["code"], (None, None, None))
+            h = basis.get(fid, {}).get(p["code"]) or {}
+            q, avg, since = h.get("qty"), h.get("avg"), h.get("since")
+            p["why_in"] = h.get("why") or ""
             p["side"] = "short" if p["shares"] < 0 else "long"
             good = q == p["shares"] and avg and p["price"]
             p["avg"] = round(avg, 4) if good else None
@@ -323,7 +355,9 @@ def run(com_rows: list[dict], prices: dict, bench: dict, today: str, iso_week: s
             p["pnl"] = round((p["price"] - avg) * p["shares"], 2) if good else None
             p["pnl_ret"] = round((p["price"] / avg - 1) * (1 if p["shares"] > 0 else -1), 6) if good else None
         pos.sort(key=lambda p: -abs(p["value"]))
-        out.append({"pending": bool(f.get("pending")), "id": fid, "strategy": f["strategy"], "strategy_name": STRATEGIES[f["strategy"]]["name"], "market": mk,
+        closed = [{**c, "name": f["names"].get(c["code"], c["code"]), "now": px.get(c["code"])} for c in reversed(closed_all.get(fid, []))]
+        out.append({"closed": closed[:200], "review": review(closed), "desc": STRATEGIES[f["strategy"]]["desc"],
+                    "pending": bool(f.get("pending")), "id": fid, "strategy": f["strategy"], "strategy_name": STRATEGIES[f["strategy"]]["name"], "market": mk,
                     "start": f["start"], "capital": CAPITAL[mk], "nav": nav, "ret": nav / CAPITAL[mk] - 1,
                     "bench_ret": (last_b / CAPITAL[mk] - 1) if last_b else None, "mdd": mdd, "status": f["status"],
                     "cash_w": f["cash"] / nav if nav else 1, "positions": pos,
